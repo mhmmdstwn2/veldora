@@ -113,11 +113,10 @@ export const Header: React.FC<HeaderProps> = ({ onBackToDashboard }) => {
       <div className="flex items-center bg-[#171a22] border border-[#262a39] p-0.5 rounded-lg text-xs font-medium shadow-inner">
         <button
           onClick={() => setEditorMode('content')}
-          className={`flex items-center gap-1.5 px-3 py-1 rounded-md transition-all ${
-            editorMode === 'content'
+          className={`flex items-center gap-1.5 px-3 py-1 rounded-md transition-all ${editorMode === 'content'
               ? 'bg-gradient-to-r from-brand-purple to-brand-violet text-white shadow-sm font-semibold'
               : 'text-slate-400 hover:text-slate-200 hover:bg-[#202432]'
-          }`}
+            }`}
           title="Edit teks langsung, geser/ganti gambar, tata letak Canva-grade"
         >
           <PenTool className="w-3.5 h-3.5" />
@@ -125,11 +124,10 @@ export const Header: React.FC<HeaderProps> = ({ onBackToDashboard }) => {
         </button>
         <button
           onClick={() => setEditorMode('review')}
-          className={`flex items-center gap-1.5 px-3 py-1 rounded-md transition-all ${
-            editorMode === 'review'
+          className={`flex items-center gap-1.5 px-3 py-1 rounded-md transition-all ${editorMode === 'review'
               ? 'bg-emerald-600 text-white shadow-sm font-semibold'
               : 'text-slate-400 hover:text-slate-200 hover:bg-[#202432]'
-          }`}
+            }`}
           title="EmbedPDF: Isi Form PDF (AcroForms), Anotasi, Komentar Thread, Pengukuran"
         >
           <CheckSquare className="w-3.5 h-3.5" />
@@ -141,7 +139,7 @@ export const Header: React.FC<HeaderProps> = ({ onBackToDashboard }) => {
           title="Share Live Form & Review ke pengguna VELDORA lain (LAN / Wi-Fi)"
         >
           <Radio className="w-3.5 h-3.5" />
-          <span className="hidden xl:inline">Share Live</span>
+          <span>Share Live</span>
         </button>
       </div>
 
@@ -152,11 +150,10 @@ export const Header: React.FC<HeaderProps> = ({ onBackToDashboard }) => {
             onClick={undo}
             disabled={!canUndo()}
             title="Undo (Ctrl+Z)"
-            className={`p-1.5 rounded-md transition-colors ${
-              canUndo()
+            className={`p-1.5 rounded-md transition-colors ${canUndo()
                 ? 'text-slate-300 hover:text-white hover:bg-[#252836]'
                 : 'text-slate-600 cursor-not-allowed'
-            }`}
+              }`}
           >
             <Undo2 className="w-4 h-4" />
           </button>
@@ -164,11 +161,10 @@ export const Header: React.FC<HeaderProps> = ({ onBackToDashboard }) => {
             onClick={redo}
             disabled={!canRedo()}
             title="Redo (Ctrl+Y)"
-            className={`p-1.5 rounded-md transition-colors ${
-              canRedo()
+            className={`p-1.5 rounded-md transition-colors ${canRedo()
                 ? 'text-slate-300 hover:text-white hover:bg-[#252836]'
                 : 'text-slate-600 cursor-not-allowed'
-            }`}
+              }`}
           >
             <Redo2 className="w-4 h-4" />
           </button>

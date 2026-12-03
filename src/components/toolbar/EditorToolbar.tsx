@@ -20,6 +20,7 @@ import {
   Crop,
   ShieldCheck,
   RotateCcw,
+  Palette,
 } from 'lucide-react'
 import { usePdfStore } from '@/stores/usePdfStore'
 
@@ -304,7 +305,7 @@ export const EditorToolbar: React.FC = () => {
           </button>
         </div>
 
-        {/* Color Palette */}
+        {/* Color Palette + All Colors Picker */}
         <div className="hidden md:flex items-center gap-1.5 ml-1">
           {colors.map((c) => (
             <button
@@ -319,6 +320,23 @@ export const EditorToolbar: React.FC = () => {
               style={{ backgroundColor: c.value }}
             />
           ))}
+          <label
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#1a1c26] border border-[#272b3c] hover:border-brand-violet cursor-pointer text-[10px] text-slate-300 hover:text-white transition-colors ml-0.5"
+            title="Pilih Semua Warna (All Colors)"
+          >
+            <span
+              className="w-3 h-3 rounded-full border border-white/30 shrink-0"
+              style={{ backgroundColor: color }}
+            />
+            <Palette className="w-3 h-3 text-brand-purple" />
+            <span>All</span>
+            <input
+              type="color"
+              value={color.startsWith('#') && color.length === 7 ? color : '#000000'}
+              onChange={(e) => setColor(e.target.value)}
+              className="sr-only"
+            />
+          </label>
         </div>
 
         {/* Font Size Selector if text/whiteout active */}

@@ -1,7 +1,226 @@
 import * as pdfjsLib from 'pdfjs-dist'
+import { PDFDocument, PDFName, PDFDict, PDFArray, PDFNumber } from 'pdf-lib'
 import { PdfTextElement, PdfImageElement, PdfOutlineItem, TextRun } from '@/types'
 import { extractImageWithContentBounds } from '@/utils/image-utils'
 import { normalizeRuns } from './rich-text'
+import { findBundledFont, findCachedSystemFont } from './font-registry'
+
+interface PdfNativeFontMeta {
+  resourceName: string
+  baseFont: string
+  isBold: boolean
+  isItalic: boolean
+}
+
+async function extractNativePageFonts(
+  pdfBytes: Uint8Array | null | undefined,
+  pageNumber: number
+): Promise<Map<string, PdfNativeFontMeta>> {
+  const map = new Map<string, PdfNativeFontMeta>()
+  if (!pdfBytes || pdfBytes.byteLength === 0) return map
+  try {
+    const doc = await PDFDocument.load(pdfBytes, {
+      ignoreEncryption: true,
+      updateMetadata: false,
+    })
+    const page = doc.getPage(pageNumber - 1)
+    if (!page) return map
+    const resources = page.node.Resources()
+    if (!resources) return map
+    const fontDict = resources.lookup(PDFName.of('Font'), PDFDict)
+    if (!fontDict) return map
+
+    for (const [key, val] of fontDict.entries()) {
+      const resName = key.decodeText ? key.decodeText() : key.toString().replace(/^\//, '')
+      const fDict = doc.context.lookupMaybe(val, PDFDict)
+      if (!fDict) continue
+
+      const baseFontObj = fDict.lookup(PDFName.of('BaseFont'))
+      let baseFont = baseFontObj ? baseFontObj.toString().replace(/^\//, '') : resName
+      baseFont = baseFont.replace(/^[A-Z]{6}\+/, '')
+
+      let descriptor = fDict.lookupMaybe(PDFName.of('FontDescriptor'), PDFDict)
+      if (!descriptor) {
+        const descendants = fDict.lookupMaybe(PDFName.of('DescendantFonts'), PDFArray)
+        if (descendants && descendants.size() > 0) {
+          const cidFont = doc.context.lookupMaybe(descendants.get(0), PDFDict)
+          if (cidFont) {
+            const cidBase = cidFont.lookup(PDFName.of('BaseFont'))
+            if (cidBase) {
+              baseFont = cidBase.toString().replace(/^\//, '').replace(/^[A-Z]{6}\+/, '')
+            }
+            descriptor = cidFont.lookupMaybe(PDFName.of('FontDescriptor'), PDFDict)
+          }
+        }
+      }
+
+      let flags = 0
+      let italicAngle = 0
+      let fontWeight = 400
+      if (descriptor) {
+        const fdName = descriptor.lookup(PDFName.of('FontName'))
+        if (fdName && baseFont === resName) {
+          baseFont = fdName.toString().replace(/^\//, '').replace(/^[A-Z]{6}\+/, '')
+        }
+        const fl = descriptor.lookupMaybe(PDFName.of('Flags'), PDFNumber)
+        if (fl) flags = fl.asNumber()
+        const ia = descriptor.lookupMaybe(PDFName.of('ItalicAngle'), PDFNumber)
+        if (ia) italicAngle = ia.asNumber()
+        const fw = descriptor.lookupMaybe(PDFName.of('FontWeight'), PDFNumber)
+        if (fw) fontWeight = fw.asNumber()
+      }
+
+      const lower = baseFont.toLowerCase()
+      const isItalic =
+        (flags & 64) !== 0 ||
+        Math.abs(italicAngle) > 2 ||
+        lower.includes('italic') ||
+        lower.includes('oblique') ||
+        /(?:^|[-_,])(it|ital|obl)(?:$|[-_,0-9])/.test(lower)
+      const isBold =
+        (flags & 262144) !== 0 ||
+        fontWeight >= 600 ||
+        lower.includes('bold') ||
+        lower.includes('black') ||
+        lower.includes('heavy') ||
+        /(?:^|[-_,])bd(?:$|[-_,0-9])/.test(lower)
+
+      map.set(resName, { resourceName: resName, baseFont, isBold, isItalic })
+      map.set(baseFont.toLowerCase(), { resourceName: resName, baseFont, isBold, isItalic })
+    }
+  } catch {
+    // ignore native font scan errors
+  }
+  return map
+}
+
+function toHexByte(n: number): string {
+  return Math.max(0, Math.min(255, Math.round(n)))
+    .toString(16)
+    .padStart(2, '0')
+}
+
+function rgbToHex(r: number, g: number, b: number): string {
+  const scale = r <= 1 && g <= 1 && b <= 1 ? 255 : 1
+  return `#${toHexByte(r * scale)}${toHexByte(g * scale)}${toHexByte(b * scale)}`
+}
+
+function cmykToHex(c: number, m: number, y: number, k: number): string {
+  const r = 255 * (1 - c) * (1 - k)
+  const g = 255 * (1 - m) * (1 - k)
+  const b = 255 * (1 - y) * (1 - k)
+  return `#${toHexByte(r)}${toHexByte(g)}${toHexByte(b)}`
+}
+
+function parseColorArgs(args: any[]): string | null {
+  if (!args || args.length === 0) return null
+  const first = args[0]
+  if (typeof first === 'string' && /^#[0-9a-fA-F]{6}$/.test(first)) {
+    return first.toLowerCase()
+  }
+  if (args.length === 1 && typeof first === 'number') {
+    const v = first <= 1 ? first * 255 : first
+    return `#${toHexByte(v)}${toHexByte(v)}${toHexByte(v)}`
+  }
+  if (args.length >= 3 && typeof first === 'number') {
+    return rgbToHex(args[0], args[1], args[2])
+  }
+  if (first && typeof first.length === 'number') {
+    if (first.length === 3) return rgbToHex(first[0], first[1], first[2])
+    if (first.length === 4) return cmykToHex(first[0], first[1], first[2], first[3])
+    if (first.length === 1) {
+      const v = first[0] <= 1 ? first[0] * 255 : first[0]
+      return `#${toHexByte(v)}${toHexByte(v)}${toHexByte(v)}`
+    }
+  }
+  return null
+}
+
+function detectPdfFontFlags(
+  rawFontName: string,
+  fontObj: any,
+  transform: number[],
+  styleFontFamily?: string
+): { isBold: boolean; isItalic: boolean } {
+  const name = rawFontName || ''
+  const lower = name.toLowerCase()
+  const styleLower = (styleFontFamily || '').toLowerCase()
+
+  const cssWeight = Number(fontObj?.cssFontInfo?.fontWeight || 0)
+  const cssItalicAngle = Number(fontObj?.cssFontInfo?.italicAngle || 0)
+
+  // Detect Bold from font name patterns (including LaTeX CMBX/SFBX/LMRoman-Bold, -Bd, Bold, Weight>=600)
+  const isBold =
+    lower.includes('bold') ||
+    lower.includes('black') ||
+    lower.includes('heavy') ||
+    lower.includes('semibold') ||
+    lower.includes('demi') ||
+    lower.includes('extrabold') ||
+    lower.includes('ultrabold') ||
+    /(?:^|[-_,])bd(?:$|[-_,0-9])/.test(lower) ||
+    /(?:cmbx|sfbx|lmbx|ptmb|phvb|pcrb|utmr8a.*bold)/.test(lower) ||
+    Boolean(fontObj?.bold) ||
+    Boolean(fontObj?.black) ||
+    cssWeight >= 600 ||
+    String(fontObj?.cssFontInfo?.fontWeight || '').toLowerCase() === 'bold'
+
+  // Detect Italic/Oblique from font name, fontObj metadata, or synthetic skew in text matrix (transform[2])
+  const skewRatio =
+    transform && transform.length >= 4 && Math.abs(transform[3]) > 0.01
+      ? Math.abs(transform[2] / transform[3])
+      : 0
+  const hasSyntheticSkew = skewRatio > 0.12
+
+  const isItalic =
+    lower.includes('italic') ||
+    lower.includes('oblique') ||
+    lower.includes('slant') ||
+    lower.includes('kursiv') ||
+    /(?:^|[-_,])(it|ital|obl|sl)(?:$|[-_,0-9])/.test(lower) ||
+    /(?:cmti|cmsl|sfti|lmti|ptmri|phvro|pcrro)/.test(lower) ||
+    styleLower.includes('italic') ||
+    Boolean(fontObj?.italic) ||
+    Math.abs(cssItalicAngle) > 2 ||
+    hasSyntheticSkew
+
+  return { isBold, isItalic }
+}
+
+function detectPdfFontFamily(rawFontName: string, styleFontFamily?: string): string {
+  const cleaned = rawFontName
+    .replace(/^[A-Z]{6}\+/, '')
+    .replace(/,(Bold|Italic|BoldItalic|Regular)$/i, '')
+    .replace(/[-_](Bold|Italic|Oblique|BoldItalic|BoldOblique|Regular|Medium|Light|SemiBold|Black|MT|PSMT|PS)$/gi, '')
+    .trim()
+
+  const lower = cleaned.toLowerCase()
+  if (lower.includes('times') || lower.includes('roman')) return 'Times New Roman'
+  if (lower.includes('calibri')) return 'Calibri'
+  if (lower.includes('arial')) return 'Arial'
+  if (lower.includes('helvetica')) return 'Helvetica'
+  if (lower.includes('courier')) return 'Courier New'
+  if (lower.includes('consola')) return 'Consolas'
+  if (lower.includes('verdana')) return 'Verdana'
+  if (lower.includes('tahoma')) return 'Tahoma'
+  if (lower.includes('georgia')) return 'Georgia'
+  if (lower.includes('trebuc')) return 'Trebuchet MS'
+  if (lower.includes('segoe')) return 'Segoe UI'
+  if (lower.includes('lato')) return 'Lato'
+  if (lower.includes('roboto')) return 'Roboto'
+  if (lower.includes('dejavu')) return 'DejaVuSans'
+
+  const bundled = findBundledFont(cleaned)
+  if (bundled) return bundled.id
+
+  const sys = findCachedSystemFont(cleaned)
+  if (sys) return sys.family
+
+  const styleLower = (styleFontFamily || '').toLowerCase()
+  if (styleLower.includes('monospace')) return 'Courier New'
+  if (styleLower.includes('serif') && !styleLower.includes('sans')) return 'Times New Roman'
+  return 'Helvetica'
+}
 
 export class PdfContentExtractor {
   /**
@@ -10,46 +229,85 @@ export class PdfContentExtractor {
    */
   static async extractPageTextElements(
     pdfDoc: pdfjsLib.PDFDocumentProxy,
-    pageNumber: number
+    pageNumber: number,
+    pdfBytes?: Uint8Array | null
   ): Promise<PdfTextElement[]> {
     try {
       const page = await pdfDoc.getPage(pageNumber)
-      const textContent = await page.getTextContent()
-      const opList = await page.getOperatorList()
+      const [textContent, opList, nativeFonts] = await Promise.all([
+        page.getTextContent(),
+        page.getOperatorList(),
+        extractNativePageFonts(pdfBytes, pageNumber),
+      ])
       const viewport = page.getViewport({ scale: 1.0 })
 
-      // 1. Scan OperatorList to map text operations 1:1 to their exact active fill color
+      // Ensure PDF.js has resolved all font objects in commonObjs before reading metadata
+      const uniqueFontNames = Array.from(
+        new Set(
+          (textContent.items as any[])
+            .map((it) => it?.fontName)
+            .filter((fn): fn is string => typeof fn === 'string' && fn.length > 0)
+        )
+      )
+      await Promise.all(
+        uniqueFontNames.map(
+          (fn) =>
+            new Promise<void>((resolve) => {
+              try {
+                if (page.commonObjs.has(fn)) return resolve()
+                page.commonObjs.get(fn, () => resolve())
+                setTimeout(resolve, 250)
+              } catch {
+                resolve()
+              }
+            })
+        )
+      )
+
+      // 1. Scan OperatorList to map text operations 1:1 to their exact active fill color & font
       interface TextOpRecord {
         str: string
         color: string
+        opFontName?: string
+        opFontSize?: number
       }
       const textOps: TextOpRecord[] = []
       let currentColor = '#000000'
+      let currentOpFont = ''
+      let currentOpSize = 0
+      const colorStack: string[] = []
 
       for (let i = 0; i < opList.fnArray.length; i++) {
         const fn = opList.fnArray[i]
         const args = opList.argsArray[i]
 
-        if (fn === pdfjsLib.OPS.setFillRGBColor) {
-          const r = args[0]
-          const g = args[1]
-          const b = args[2]
-          currentColor =
-            '#' +
-            [r, g, b].map((x: number) => x.toString(16).padStart(2, '0')).join('')
-        } else if (fn === pdfjsLib.OPS.setFillColor) {
-          if (args.length === 1) {
-            const v = Math.round(args[0] * 255)
-            currentColor =
-              '#' +
-              [v, v, v].map((x: number) => x.toString(16).padStart(2, '0')).join('')
-          } else if (args.length === 3) {
-            const r = Math.round(args[0] * 255)
-            const g = Math.round(args[1] * 255)
-            const b = Math.round(args[2] * 255)
-            currentColor =
-              '#' +
-              [r, g, b].map((x: number) => x.toString(16).padStart(2, '0')).join('')
+        if (fn === pdfjsLib.OPS.save) {
+          colorStack.push(currentColor)
+        } else if (fn === pdfjsLib.OPS.restore) {
+          if (colorStack.length > 0) {
+            currentColor = colorStack.pop()!
+          }
+        } else if (fn === pdfjsLib.OPS.setFont) {
+          if (typeof args?.[0] === 'string') currentOpFont = args[0]
+          if (typeof args?.[1] === 'number' && args[1] > 0) currentOpSize = args[1]
+        } else if (fn === pdfjsLib.OPS.setFillRGBColor) {
+          const parsed = parseColorArgs(args)
+          if (parsed) currentColor = parsed
+        } else if (fn === pdfjsLib.OPS.setFillGray) {
+          const g = typeof args?.[0] === 'number' ? args[0] : 0
+          const v = g <= 1 ? g * 255 : g
+          currentColor = `#${toHexByte(v)}${toHexByte(v)}${toHexByte(v)}`
+        } else if (fn === pdfjsLib.OPS.setFillCMYKColor && args?.length >= 4) {
+          currentColor = cmykToHex(args[0], args[1], args[2], args[3])
+        } else if (
+          fn === pdfjsLib.OPS.setFillColor ||
+          fn === pdfjsLib.OPS.setFillColorN
+        ) {
+          if (args?.length === 4 && typeof args[0] === 'number') {
+            currentColor = cmykToHex(args[0], args[1], args[2], args[3])
+          } else {
+            const parsed = parseColorArgs(args)
+            if (parsed) currentColor = parsed
           }
         } else if (
           fn === pdfjsLib.OPS.showText ||
@@ -69,7 +327,14 @@ export class PdfContentExtractor {
             : typeof glyphs === 'string'
               ? glyphs
               : ''
-          textOps.push({ str: str.trim(), color: currentColor })
+          if (str.trim()) {
+            textOps.push({
+              str: str.trim(),
+              color: currentColor,
+              opFontName: currentOpFont,
+              opFontSize: currentOpSize,
+            })
+          }
         }
       }
 
@@ -105,7 +370,52 @@ export class PdfContentExtractor {
         const currentBlockIdx = blockCount++
 
         const tx = pdfjsLib.Util.transform(viewport.transform, item.transform)
-        const fontSize = Math.hypot(tx[0], tx[1]) || item.height || 12
+        const scaleY = Math.hypot(tx[2], tx[3])
+        const scaleX = Math.hypot(tx[0], tx[1])
+        const itemHeight = typeof item.height === 'number' && item.height > 0 ? item.height : 0
+
+        // Match textOp early so we also get operator fontSize & color
+        let itemColor = '#000000'
+        let matchedOpSize = 0
+        const normText = textStr.replace(/\s+/g, '')
+        let foundOpIdx = -1
+        for (let k = opCursor; k < textOps.length; k++) {
+          const opNorm = textOps[k].str.replace(/\s+/g, '')
+          if (!opNorm) continue
+          if (
+            opNorm.includes(normText) ||
+            normText.includes(opNorm) ||
+            (opNorm.length >= 2 && normText.startsWith(opNorm.slice(0, 2))) ||
+            (normText.length >= 2 && opNorm.startsWith(normText.slice(0, 2)))
+          ) {
+            foundOpIdx = k
+            break
+          }
+        }
+
+        if (foundOpIdx !== -1) {
+          itemColor = textOps[foundOpIdx].color
+          matchedOpSize = textOps[foundOpIdx].opFontSize || 0
+          const matchedOpNorm = textOps[foundOpIdx].str.replace(/\s+/g, '')
+          opCursor = matchedOpNorm === normText ? foundOpIdx + 1 : foundOpIdx
+        } else if (opCursor < textOps.length) {
+          itemColor = textOps[opCursor].color
+          matchedOpSize = textOps[opCursor].opFontSize || 0
+        }
+
+        // Calibrate fontSize: if text matrix scaleY is inflated relative to visual item.height (e.g. FontMatrix / CTM), prefer item.height
+        let rawFontSize = scaleY || scaleX || itemHeight || 12
+        if (itemHeight > 0 && (rawFontSize > itemHeight * 1.22 || rawFontSize < itemHeight * 0.75)) {
+          rawFontSize = itemHeight
+        } else if (matchedOpSize > 4 && matchedOpSize < 144 && itemHeight > 0 && Math.abs(matchedOpSize - itemHeight) < Math.abs(rawFontSize - itemHeight)) {
+          rawFontSize = matchedOpSize
+        }
+        const halfRounded = Math.round(rawFontSize * 2) / 2
+        const fontSize =
+          Math.abs(rawFontSize - halfRounded) <= 0.12
+            ? halfRounded
+            : Math.round(rawFontSize * 10) / 10
+
         const left = tx[4]
         const baselineY = tx[5]
         const top = baselineY - fontSize * 0.78
@@ -119,7 +429,7 @@ export class PdfContentExtractor {
 
         if (widthPercent <= 0 || heightPercent <= 0) continue
 
-        // Resolve font metadata from commonObjs
+        // Resolve font metadata from commonObjs, native PDF FontDescriptor, & textContent.styles
         let fontObj: any = null
         try {
           if (page.commonObjs.has(item.fontName)) {
@@ -129,42 +439,30 @@ export class PdfContentExtractor {
           // ignore
         }
 
-        const rawFontName = (fontObj?.name || item.fontName || 'Helvetica').replace(
-          /^[A-Z]{6}\+/,
-          ''
+        const styleMeta = (textContent.styles as any)?.[item.fontName]
+        const rawFromCommon = (
+          fontObj?.name ||
+          fontObj?.fallbackName ||
+          item.fontName ||
+          'Helvetica'
+        ).replace(/^[A-Z]{6}\+/, '')
+
+        // Look up native PDF FontDescriptor match by name or loadedName
+        const nativeMatch =
+          nativeFonts.get(rawFromCommon.toLowerCase()) ||
+          nativeFonts.get(item.fontName) ||
+          nativeFonts.get(item.fontName.toLowerCase())
+
+        const effectiveRawFontName = nativeMatch?.baseFont || rawFromCommon
+        const resolvedFamily = detectPdfFontFamily(effectiveRawFontName, styleMeta?.fontFamily)
+        const flags = detectPdfFontFlags(
+          effectiveRawFontName,
+          fontObj,
+          item.transform,
+          styleMeta?.fontFamily
         )
-        const isBold =
-          rawFontName.toLowerCase().includes('bold') ||
-          rawFontName.toLowerCase().includes('black') ||
-          rawFontName.toLowerCase().includes('heavy') ||
-          (fontObj?.bold ?? false)
-        const isItalic =
-          rawFontName.toLowerCase().includes('italic') ||
-          rawFontName.toLowerCase().includes('oblique') ||
-          (fontObj?.italic ?? false)
-
-        // Find best matching textOp color starting from opCursor
-        let itemColor = currentColor || '#000000'
-        let foundOpIdx = -1
-        for (let k = opCursor; k < textOps.length; k++) {
-          const opStr = textOps[k].str
-          if (
-            opStr.includes(textStr) ||
-            textStr.includes(opStr) ||
-            (opStr.length >= 3 && textStr.startsWith(opStr.slice(0, 3))) ||
-            (textStr.length >= 3 && opStr.startsWith(textStr.slice(0, 3)))
-          ) {
-            foundOpIdx = k
-            break
-          }
-        }
-
-        if (foundOpIdx !== -1) {
-          itemColor = textOps[foundOpIdx].color
-          opCursor = foundOpIdx
-        } else if (opCursor < textOps.length) {
-          itemColor = textOps[opCursor].color
-        }
+        const isBold = flags.isBold || Boolean(nativeMatch?.isBold)
+        const isItalic = flags.isItalic || Boolean(nativeMatch?.isItalic)
 
         rawItems.push({
           str: textStr,
@@ -174,10 +472,10 @@ export class PdfContentExtractor {
           width: widthPercent,
           height: heightPercent,
           fontName: item.fontName,
-          cleanFontFamily: rawFontName,
+          cleanFontFamily: resolvedFamily,
           isBold,
           isItalic,
-          fontSize: Math.round(fontSize * 10) / 10,
+          fontSize,
           color: itemColor,
           transform: item.transform,
           pdfX: item.transform[4],
@@ -204,6 +502,7 @@ export class PdfContentExtractor {
               text: r.str,
               bold: r.isBold,
               italic: r.isItalic,
+              color: r.color,
             })
           } else {
             const prev = currentGroup[i - 1]
@@ -214,11 +513,13 @@ export class PdfContentExtractor {
                 text: ' ',
                 bold: prev.isBold && r.isBold,
                 italic: prev.isItalic && r.isItalic,
+                color: prev.color === r.color ? prev.color : r.color,
               })
               rawRuns.push({
                 text: r.str,
                 bold: r.isBold,
                 italic: r.isItalic,
+                color: r.color,
               })
             } else {
               combinedText += r.str
@@ -226,6 +527,7 @@ export class PdfContentExtractor {
                 text: r.str,
                 bold: r.isBold,
                 italic: r.isItalic,
+                color: r.color,
               })
             }
           }
@@ -248,26 +550,7 @@ export class PdfContentExtractor {
         const roundedW = Math.min(100, Math.round((maxX - minX) * 100) / 100)
         const roundedH = Math.min(100, Math.round(maxH * 100) / 100)
 
-        // Select clean standard font family while preserving specific font names (Lato, DejaVu, Roboto, Calibri)
-        let fontFamily = first.cleanFontFamily || 'Helvetica'
-        const lower = fontFamily.toLowerCase()
-        if (lower.includes('times') || lower.includes('serif') || lower.includes('roman')) {
-          fontFamily = first.isBold ? 'Times-Roman-Bold' : 'Times-Roman'
-        } else if (lower.includes('courier') || lower.includes('mono')) {
-          fontFamily = first.isBold ? 'Courier-Bold' : 'Courier'
-        } else if (lower.includes('lato')) {
-          fontFamily = first.isBold ? 'Lato-Bold' : 'Lato'
-        } else if (lower.includes('dejavu')) {
-          fontFamily = first.isBold ? 'DejaVuSans-Bold' : 'DejaVuSans'
-        } else if (lower.includes('roboto')) {
-          fontFamily = first.isBold ? 'Roboto-Bold' : 'Roboto'
-        } else if (lower.includes('calibri')) {
-          fontFamily = first.isBold ? 'Calibri-Bold' : 'Calibri'
-        } else if (first.isBold) {
-          fontFamily = 'Helvetica-Bold'
-        } else {
-          fontFamily = 'Helvetica'
-        }
+        const fontFamily = first.cleanFontFamily || 'Helvetica'
 
         const minPdfX = Math.min(...currentGroup.map((r) => r.pdfX ?? (r.x / 100) * viewport.width))
         const maxPdfX = Math.max(...currentGroup.map((r) => (r.pdfX ?? (r.x / 100) * viewport.width) + (r.pdfWidth ?? (r.width / 100) * viewport.width)))

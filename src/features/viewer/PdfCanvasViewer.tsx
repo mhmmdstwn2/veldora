@@ -177,7 +177,10 @@ export const PdfCanvasViewer: React.FC = () => {
     refreshInlineFormatState()
   }
 
-  const applyInlineFormat = (cmd: 'bold' | 'italic' | 'underline') => {
+  const applyInlineFormat = (
+    cmd: 'bold' | 'italic' | 'underline' | 'foreColor',
+    value?: string
+  ) => {
     const el = richEditorRef.current
     if (!el) return
     if (document.activeElement !== el) {
@@ -190,7 +193,15 @@ export const PdfCanvasViewer: React.FC = () => {
       sel?.removeAllRanges()
       sel?.addRange(range)
     }
-    document.execCommand(cmd, false)
+    if (cmd === 'foreColor' && value) {
+      try {
+        document.execCommand('styleWithCSS', false, 'true')
+      } catch {}
+      document.execCommand('foreColor', false, value)
+      setInlineEditor((prev) => ({ ...prev, color: value }))
+    } else {
+      document.execCommand(cmd, false)
+    }
     syncInlineEditorFromDom()
   }
 
@@ -225,12 +236,17 @@ export const PdfCanvasViewer: React.FC = () => {
     }
   }, [inlineEditor.visible, inlineEditor.x, inlineEditor.y, inlineEditor.id])
 
-  // Allow PropertiesPanel B/I/U buttons to format active selection inside inlineEditor
+  // Allow PropertiesPanel B/I/U/Color buttons to format active selection inside inlineEditor
   useEffect(() => {
     const handler = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ command: 'bold' | 'italic' | 'underline' }>).detail
+      const detail = (
+        ev as CustomEvent<{
+          command: 'bold' | 'italic' | 'underline' | 'foreColor'
+          value?: string
+        }>
+      ).detail
       if (inlineEditor.visible && detail?.command) {
-        applyInlineFormat(detail.command)
+        applyInlineFormat(detail.command, detail.value)
       }
     }
     window.addEventListener('veldora:format-inline', handler)
@@ -601,7 +617,13 @@ export const PdfCanvasViewer: React.FC = () => {
         const oldLen = Math.max(1, (targetTxt?.originalText || '').length)
         const newLen = finalText.length
         let autoWidth = targetTxt?.width || inlineEditor.width
-        if (newLen > oldLen && autoWidth) {
+        if (!finalText.includes('\n') && richEditorRef.current && canvasRef.current) {
+          const measuredPct =
+            ((richEditorRef.current.scrollWidth + 10) /
+              Math.max(1, canvasRef.current.clientWidth)) *
+            100
+          autoWidth = Math.max(autoWidth || 0, Math.min(96 - inlineEditor.x, measuredPct))
+        } else if (newLen > oldLen && autoWidth) {
           const ratio = newLen / oldLen
           autoWidth = Math.max(autoWidth, (targetTxt?.origWidth || autoWidth) * ratio * 1.05)
         }
@@ -1649,7 +1671,7 @@ export const PdfCanvasViewer: React.FC = () => {
                         lineHeight: txt.lineHeight
                           ? `${txt.lineHeight * effectiveScale}px`
                           : 1.35,
-                        whiteSpace: 'pre-wrap',
+                        whiteSpace: 'pre',
                         wordBreak: 'normal',
                         overflowWrap: 'break-word',
                       }}
@@ -2346,8 +2368,11 @@ export const PdfCanvasViewer: React.FC = () => {
             style={{
               left: `${inlineEditor.x}%`,
               top: `${inlineEditor.y}%`,
-              width: inlineEditor.width ? `${inlineEditor.width + 1}%` : 'auto',
-              minWidth: '140px',
+              width: 'max-content',
+              minWidth: inlineEditor.width
+                ? `${inlineEditor.width}%`
+                : '140px',
+              maxWidth: '94%',
             }}
             onMouseDown={(e) => e.stopPropagation()}
             onMouseUp={(e) => e.stopPropagation()}
@@ -2433,7 +2458,7 @@ export const PdfCanvasViewer: React.FC = () => {
                       lineHeight: inlineEditor.lineHeight
                         ? `${inlineEditor.lineHeight * effectiveScale}px`
                         : 1.35,
-                      whiteSpace: 'pre-wrap',
+                      whiteSpace: 'pre',
                       wordBreak: 'normal',
                       overflowWrap: 'break-word',
                     }}
@@ -2490,6 +2515,31 @@ export const PdfCanvasViewer: React.FC = () => {
               >
                 <Italic className="w-3.5 h-3.5" />
               </button>
+              <label
+                data-rich-format-control="true"
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => e.stopPropagation()}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#181b26] border border-[#2a2e3e] hover:border-brand-violet cursor-pointer text-[10px] text-slate-200 ml-0.5"
+                title="All Colors (Pilih warna teks)"
+              >
+                <span
+                  className="w-3 h-3 rounded-full border border-white/30"
+                  style={{ backgroundColor: inlineEditor.color || '#000000' }}
+                />
+                <input
+                  type="color"
+                  value={
+                    inlineEditor.color?.startsWith('#') && inlineEditor.color.length === 7
+                      ? inlineEditor.color
+                      : '#000000'
+                  }
+                  onChange={(e) => {
+                    const nextColor = e.target.value
+                    applyInlineFormat('foreColor', nextColor)
+                  }}
+                  className="sr-only"
+                />
+              </label>
               <button
                 type="button"
                 data-rich-format-control="true"

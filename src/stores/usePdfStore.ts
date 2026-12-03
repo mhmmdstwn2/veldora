@@ -400,11 +400,11 @@ export const usePdfStore = create<PdfState>((set, get) => ({
   },
 
   extractPageContent: async (pageNumber: number) => {
-    const { pdfJsDoc } = get()
+    const { pdfJsDoc, originalDocBytes } = get()
     if (!pdfJsDoc) return
     try {
       const [texts, images] = await Promise.all([
-        PdfContentExtractor.extractPageTextElements(pdfJsDoc, pageNumber),
+        PdfContentExtractor.extractPageTextElements(pdfJsDoc, pageNumber, originalDocBytes),
         PdfContentExtractor.extractPageImages(pdfJsDoc, pageNumber),
       ])
 

@@ -31,6 +31,7 @@ import {
   SystemFontFamily,
 } from '@/core/pdf/font-registry'
 import { calculateFittedDimensions } from '@/utils/image-utils'
+import { ColorPickerControl } from '@/components/common/ColorPickerControl'
 
 export const PropertiesPanel: React.FC = () => {
   const {
@@ -60,18 +61,6 @@ export const PropertiesPanel: React.FC = () => {
   if (!isPropertiesOpen) return null
 
   const pageInfo = pages.find((p) => p.pageNumber === currentPage)
-
-  // Color options
-  const colorPalette = [
-    '#0f172a',
-    '#1e40af',
-    '#7c3aed',
-    '#dc2626',
-    '#059669',
-    '#d97706',
-    '#475569',
-    '#ffffff',
-  ]
 
   const handleImageReplace = (e: React.ChangeEvent<HTMLInputElement>, imgId: string, isOrig = true) => {
     if (!e.target.files || e.target.files.length === 0) return
@@ -250,9 +239,22 @@ export const PropertiesPanel: React.FC = () => {
                         >
                           <Minus className="w-3 h-3" />
                         </button>
-                        <span className="flex-1 text-center font-mono text-white text-xs">
-                          {Math.round((textObj.fontSize || 14) * 10) / 10}px
-                        </span>
+                        <input
+                          type="number"
+                          min={6}
+                          max={144}
+                          step={0.5}
+                          value={Math.round((textObj.fontSize || 14) * 10) / 10}
+                          onChange={(e) => {
+                            const val = parseFloat(e.target.value)
+                            if (isNaN(val)) return
+                            const clamped = Math.max(6, Math.min(144, val))
+                            if (isOrig) updateOriginalText(textObj.id, { fontSize: clamped })
+                            else updateAnnotation(textObj.id, { fontSize: clamped })
+                          }}
+                          className="w-14 text-center font-mono text-white text-xs bg-transparent focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                          title="Ketik ukuran font (6 - 144 pt)"
+                        />
                         <button
                           onClick={() => {
                             const newSize = Math.min(96, Math.round(((textObj.fontSize || 14) + 1) * 10) / 10)
@@ -414,50 +416,28 @@ export const PropertiesPanel: React.FC = () => {
                     })()}
                   </div>
 
-                  {/* Font Color with Native Color Picker & Hex Input */}
-                  <div>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <label className="text-[11px] font-medium text-slate-400">
-                        Font Color
-                      </label>
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="color"
-                          value={
-                            textObj.color?.startsWith('#') &&
-                              textObj.color.length === 7
-                              ? textObj.color
-                              : '#000000'
-                          }
-                          onChange={(e) => {
-                            const newCol = e.target.value
-                            if (isOrig) updateOriginalText(textObj.id, { color: newCol })
-                            else updateAnnotation(textObj.id, { color: newCol })
-                          }}
-                          className="w-5 h-5 rounded cursor-pointer border-0 p-0 bg-transparent"
-                          title="Pilih warna kustom"
-                        />
-                        <span className="font-mono text-[11px] text-slate-300">
-                          {textObj.color || '#000000'}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      {colorPalette.map((c) => (
-                        <button
-                          key={c}
-                          onClick={() => {
-                            if (isOrig) updateOriginalText(textObj.id, { color: c })
-                            else updateAnnotation(textObj.id, { color: c })
-                          }}
-                          className={`w-5 h-5 rounded-full border border-slate-700 transition-transform ${textObj.color === c ? 'ring-2 ring-white scale-110' : 'hover:scale-105'
-                            }`}
-                          style={{ backgroundColor: c }}
-                        />
-                      ))}
-                    </div>
-                  </div>
+                  {/* Font Color with All Colors Picker & Hex Input */}
+                  <ColorPickerControl
+                    label="Font Color"
+                    value={textObj.color || '#000000'}
+                    onChange={(newCol) => {
+                      if (document.querySelector('[contenteditable="true"][role="textbox"]')) {
+                        window.dispatchEvent(
+                          new CustomEvent('veldora:format-inline', {
+                            detail: { command: 'foreColor', value: newCol },
+                          })
+                        )
+                        return
+                      }
+                      const runs = getEffectiveRuns(textObj)
+                      const nextRuns = applyRunStyleToAll(runs, { color: newCol })
+                      if (isOrig) {
+                        updateOriginalText(textObj.id, { color: newCol, runs: nextRuns })
+                      } else {
+                        updateAnnotation(textObj.id, { color: newCol, runs: nextRuns })
+                      }
+                    }}
+                  />
 
                   {/* Alignment */}
                   <div>
@@ -665,22 +645,11 @@ export const PropertiesPanel: React.FC = () => {
                       />
                     </div>
 
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-400 mb-1.5">
-                        Warna Pin Komentar
-                      </label>
-                      <div className="flex items-center gap-2">
-                        {['#f59e0b', '#3b82f6', '#10b981', '#ef4444', '#8b5cf6'].map((c) => (
-                          <button
-                            key={c}
-                            onClick={() => updateAnnotation(ann.id, { color: c })}
-                            className={`w-6 h-6 rounded-full border border-slate-700 transition-transform ${(ann.color || '#f59e0b') === c ? 'ring-2 ring-white scale-110' : 'hover:scale-105'
-                              }`}
-                            style={{ backgroundColor: c }}
-                          />
-                        ))}
-                      </div>
-                    </div>
+                    <ColorPickerControl
+                      label="Warna Pin Komentar"
+                      value={ann.color || '#f59e0b'}
+                      onChange={(newCol) => updateAnnotation(ann.id, { color: newCol })}
+                    />
 
                     <button
                       onClick={() => updateAnnotation(ann.id, { resolved: !ann.resolved })}
@@ -715,22 +684,11 @@ export const PropertiesPanel: React.FC = () => {
                     </p>
                   </div>
 
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-400 mb-1.5">
-                      Warna Objek
-                    </label>
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      {colorPalette.map((c) => (
-                        <button
-                          key={c}
-                          onClick={() => updateAnnotation(ann.id, { color: c })}
-                          className={`w-5 h-5 rounded-full border border-slate-700 transition-transform ${ann.color === c ? 'ring-2 ring-white scale-110' : 'hover:scale-105'
-                            }`}
-                          style={{ backgroundColor: c }}
-                        />
-                      ))}
-                    </div>
-                  </div>
+                  <ColorPickerControl
+                    label="Warna Objek"
+                    value={ann.color || '#8b5cf6'}
+                    onChange={(newCol) => updateAnnotation(ann.id, { color: newCol })}
+                  />
 
                   <div className="pt-2 border-t border-[#222534]">
                     <button

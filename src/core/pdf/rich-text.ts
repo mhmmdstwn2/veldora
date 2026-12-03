@@ -71,7 +71,7 @@ export function getEffectiveRuns(item: {
 
 export function applyRunStyleToAll(
   runs: TextRun[],
-  patch: Partial<Pick<TextRun, 'bold' | 'italic' | 'underline'>>
+  patch: Partial<Pick<TextRun, 'bold' | 'italic' | 'underline' | 'color'>>
 ): TextRun[] {
   return normalizeRuns(
     runs.map((r) => ({
@@ -108,6 +108,23 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;')
 }
 
+export function cssColorToHex(raw?: string | null): string | undefined {
+  if (!raw) return undefined
+  const s = raw.trim()
+  if (/^#[0-9a-fA-F]{6}$/.test(s)) return s.toLowerCase()
+  if (/^#[0-9a-fA-F]{3}$/.test(s)) {
+    return `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`.toLowerCase()
+  }
+  const rgbMatch = s.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i)
+  if (rgbMatch) {
+    const hex = [rgbMatch[1], rgbMatch[2], rgbMatch[3]]
+      .map((n) => Math.max(0, Math.min(255, parseInt(n, 10))).toString(16).padStart(2, '0'))
+      .join('')
+    return `#${hex}`
+  }
+  return undefined
+}
+
 /**
  * Convert TextRun[] to safe HTML for a contentEditable rich-text editor.
  */
@@ -119,6 +136,7 @@ export function runsToHtml(runs: TextRun[]): string {
       if (run.bold) content = `<b>${content}</b>`
       if (run.italic) content = `<i>${content}</i>`
       if (run.underline) content = `<u>${content}</u>`
+      if (run.color) content = `<span style="color:${run.color}">${content}</span>`
       return content
     })
     .join('')
@@ -132,7 +150,7 @@ export function htmlToRuns(container: HTMLElement): TextRun[] {
 
   const walk = (
     node: Node,
-    style: { bold: boolean; italic: boolean; underline: boolean }
+    style: { bold: boolean; italic: boolean; underline: boolean; color?: string }
   ) => {
     if (node.nodeType === Node.TEXT_NODE) {
       const text = (node.textContent || '').replace(/\u00a0/g, ' ')
@@ -142,6 +160,7 @@ export function htmlToRuns(container: HTMLElement): TextRun[] {
           bold: style.bold,
           italic: style.italic,
           underline: style.underline,
+          ...(style.color ? { color: style.color } : {}),
         })
       }
       return
@@ -157,6 +176,7 @@ export function htmlToRuns(container: HTMLElement): TextRun[] {
         bold: style.bold,
         italic: style.italic,
         underline: style.underline,
+        ...(style.color ? { color: style.color } : {}),
       })
       return
     }
@@ -187,6 +207,12 @@ export function htmlToRuns(container: HTMLElement): TextRun[] {
       nextStyle.underline = false
     }
 
+    const parsedColor =
+      cssColorToHex(el.style?.color) || cssColorToHex(el.getAttribute('color'))
+    if (parsedColor) {
+      nextStyle.color = parsedColor
+    }
+
     const isBlock = tag === 'DIV' || tag === 'P'
     if (isBlock && raw.length > 0 && !raw[raw.length - 1].text.endsWith('\n')) {
       raw.push({
@@ -194,6 +220,7 @@ export function htmlToRuns(container: HTMLElement): TextRun[] {
         bold: nextStyle.bold,
         italic: nextStyle.italic,
         underline: nextStyle.underline,
+        ...(nextStyle.color ? { color: nextStyle.color } : {}),
       })
     }
 
