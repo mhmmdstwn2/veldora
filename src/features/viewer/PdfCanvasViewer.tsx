@@ -20,6 +20,11 @@ import {
   Bold,
   Italic,
   Underline,
+  AlignLeft,
+  AlignCenter,
+  AlignRight,
+  AlignJustify,
+  Copy,
 } from 'lucide-react'
 import { usePdfStore } from '@/stores/usePdfStore'
 import { PdfLoader } from '@/core/pdf/pdf-loader'
@@ -64,10 +69,24 @@ export const PdfCanvasViewer: React.FC = () => {
     updateOriginalImage,
     deleteOriginalImage,
     selectedObject,
+    selectedIds,
     setSelectedObject,
+    setSelectedIds,
+    toggleSelectedId,
+    clearSelection,
+    selectAllOnPage,
+    moveObjectsByDelta,
+    deleteSelectedObjects,
+    applyBulkAlignment,
+    applyBulkTextFormat,
     setPropertiesOpen,
     watermarkOptions,
     pageNumberOptions,
+    commitHistorySnapshot,
+    activeFindHighlight,
+    setFindOpen,
+    duplicateSelectedObject,
+    showToast,
   } = usePdfStore()
 
   const effectiveScale = zoom * CANVAS_SCALE
@@ -82,6 +101,13 @@ export const PdfCanvasViewer: React.FC = () => {
   // Selected annotation id & active open comment id
   const [selectedAnnId, setSelectedAnnId] = useState<string | null>(null)
   const [openCommentId, setOpenCommentId] = useState<string | null>(null)
+
+  // Canva-style snap alignment guides (% coordinates)
+  const [snapGuides, setSnapGuides] = useState<{ x: number[]; y: number[] }>({ x: [], y: [] })
+
+  // Freehand pen live drawing points (% coordinates)
+  const [penDraftPoints, setPenDraftPoints] = useState<Array<{ x: number; y: number }>>([])
+  const penDraftPointsRef = useRef<Array<{ x: number; y: number }>>([])
 
   // Comment composer popover state
   const [commentDraft, setCommentDraft] = useState<{
@@ -110,7 +136,7 @@ export const PdfCanvasViewer: React.FC = () => {
     startY: number
   } | null>(null)
 
-  // Interactive drawing state (highlight / rect / redact)
+  // Interactive drawing state (highlight / rect / redact / pen)
   const [isDrawing, setIsDrawing] = useState(false)
   const [startPos, setStartPos] = useState<{ x: number; y: number } | null>(null)
   const [currentBox, setCurrentBox] = useState<{ x: number; y: number; w: number; h: number } | null>(null)
@@ -237,18 +263,28 @@ export const PdfCanvasViewer: React.FC = () => {
     }
   }, [inlineEditor.visible, inlineEditor.x, inlineEditor.y, inlineEditor.id])
 
-  // Allow PropertiesPanel B/I/U/Color buttons to format active selection inside inlineEditor
+  // Allow PropertiesPanel B/I/U/Color/Align buttons to format active selection inside inlineEditor
   useEffect(() => {
     const handler = (ev: Event) => {
       const detail = (
         ev as CustomEvent<{
-          command: 'bold' | 'italic' | 'underline' | 'foreColor'
+          command: 'bold' | 'italic' | 'underline' | 'foreColor' | 'align'
           value?: string
         }>
       ).detail
-      if (inlineEditor.visible && detail?.command) {
-        applyInlineFormat(detail.command, detail.value)
+      if (!inlineEditor.visible || !detail?.command) return
+      if (detail.command === 'align' && detail.value) {
+        const nextAlign = detail.value as 'left' | 'center' | 'right' | 'justify'
+        setInlineEditor((prev) => ({
+          ...prev,
+          alignment: nextAlign,
+          width:
+            prev.width ??
+            (nextAlign !== 'left' ? Math.min(60, Math.max(25, 94 - prev.x)) : undefined),
+        }))
+        return
       }
+      applyInlineFormat(detail.command as 'bold' | 'italic' | 'underline' | 'foreColor', detail.value)
     }
     window.addEventListener('veldora:format-inline', handler)
     return () => window.removeEventListener('veldora:format-inline', handler)
@@ -269,10 +305,16 @@ export const PdfCanvasViewer: React.FC = () => {
     const renderPage = async () => {
       if (!pdfJsDoc || !canvasRef.current) return
       try {
-        await PdfLoader.renderPageToCanvas(pdfJsDoc, currentPage, canvasRef.current, {
-          scale: zoom * 1.5,
-          rotation: pageRotation,
-        })
+        const renderResult = await PdfLoader.renderPageToCanvas(
+          pdfJsDoc,
+          currentPage,
+          canvasRef.current,
+          {
+            scale: zoom * 1.5,
+            rotation: pageRotation,
+          }
+        )
+        if (isCancelled || renderResult?.cancelled) return
 
         // Auto-capture rendered pixels for any embedded original image on this page
         const canvas = canvasRef.current
@@ -302,10 +344,14 @@ export const PdfCanvasViewer: React.FC = () => {
                   if (tCtx) {
                     tCtx.drawImage(canvas, safeX, safeY, safeW, safeH, 0, 0, safeW, safeH)
                     const captured = tempCanvas.toDataURL('image/png')
-                    updateOriginalImage(img.id, {
-                      dataUrl: captured,
-                      isModified: img.isModified || false,
-                    })
+                    updateOriginalImage(
+                      img.id,
+                      {
+                        dataUrl: captured,
+                        isModified: img.isModified || false,
+                      },
+                      { recordHistory: false }
+                    )
                   }
                 }
               } catch (e) {
@@ -418,10 +464,14 @@ export const PdfCanvasViewer: React.FC = () => {
             if (tCtx) {
               tCtx.drawImage(canvas, safeX, safeY, safeW, safeH, 0, 0, safeW, safeH)
               const captured = tempCanvas.toDataURL('image/png')
-              updateOriginalImage(img.id, {
-                dataUrl: captured,
-                isModified: img.isModified || false,
-              })
+              updateOriginalImage(
+                img.id,
+                {
+                  dataUrl: captured,
+                  isModified: img.isModified || false,
+                },
+                { recordHistory: false }
+              )
             }
           }
         } catch (e) {
@@ -450,7 +500,7 @@ export const PdfCanvasViewer: React.FC = () => {
     if (!coords) {
       if (inlineEditor.visible) commitInlineText()
       setSelectedAnnId(null)
-      setSelectedObject(null)
+      clearSelection()
       setOpenCommentId(null)
       return
     }
@@ -493,6 +543,20 @@ export const PdfCanvasViewer: React.FC = () => {
       return
     }
 
+    if (activeTool === 'pen') {
+      e.preventDefault()
+      if (inlineEditor.visible) commitInlineText()
+      setCommentDraft((prev) => ({ ...prev, visible: false }))
+      setOpenCommentId(null)
+      setSelectedAnnId(null)
+      clearSelection()
+      setIsDrawing(true)
+      const initial = [coords]
+      penDraftPointsRef.current = initial
+      setPenDraftPoints(initial)
+      return
+    }
+
     if (
       activeTool === 'highlight' ||
       activeTool === 'rect' ||
@@ -510,9 +574,11 @@ export const PdfCanvasViewer: React.FC = () => {
         commitInlineText()
         return
       }
-      // Clicking on empty canvas space deselects
-      setSelectedAnnId(null)
-      setSelectedObject(null)
+      // Clicking on empty canvas space deselects (unless Ctrl/Cmd held)
+      if (!(e.ctrlKey || e.metaKey)) {
+        setSelectedAnnId(null)
+        clearSelection()
+      }
       setOpenCommentId(null)
       if (commentDraft.visible && !commentDraft.text.trim()) {
         setCommentDraft((prev) => ({ ...prev, visible: false }))
@@ -521,9 +587,22 @@ export const PdfCanvasViewer: React.FC = () => {
   }
 
   const handleMouseMove = (e: React.MouseEvent) => {
-    if (!isDrawing || !startPos) return
+    if (!isDrawing) return
     const coords = getCanvasCoords(e)
     if (!coords) return
+
+    if (activeTool === 'pen') {
+      const prev = penDraftPointsRef.current
+      const last = prev[prev.length - 1]
+      if (!last || Math.hypot(coords.x - last.x, coords.y - last.y) >= 0.35) {
+        const next = [...prev, coords]
+        penDraftPointsRef.current = next
+        setPenDraftPoints(next)
+      }
+      return
+    }
+
+    if (!startPos) return
 
     if (activeTool === 'line' || activeTool === 'arrow') {
       setCurrentBox({
@@ -544,6 +623,51 @@ export const PdfCanvasViewer: React.FC = () => {
   }
 
   const handleMouseUp = () => {
+    if (isDrawing && activeTool === 'pen') {
+      const pts = penDraftPointsRef.current
+      if (pts.length >= 2) {
+        let minX = 100
+        let minY = 100
+        let maxX = 0
+        let maxY = 0
+        for (const p of pts) {
+          if (p.x < minX) minX = p.x
+          if (p.y < minY) minY = p.y
+          if (p.x > maxX) maxX = p.x
+          if (p.y > maxY) maxY = p.y
+        }
+        const boxW = Math.max(1.5, maxX - minX)
+        const boxH = Math.max(1.5, maxY - minY)
+        const normalizedPoints = pts.map((p) => ({
+          x: Math.round(((p.x - minX) / boxW) * 1000) / 10,
+          y: Math.round(((p.y - minY) / boxH) * 1000) / 10,
+        }))
+        const createdId = addAnnotation({
+          type: 'pen',
+          pageNumber: currentPage,
+          x: Math.round(minX * 10) / 10,
+          y: Math.round(minY * 10) / 10,
+          width: Math.round(boxW * 10) / 10,
+          height: Math.round(boxH * 10) / 10,
+          points: normalizedPoints,
+          color,
+          strokeWidth: 2,
+          opacity: 1,
+        })
+        setSelectedAnnId(createdId)
+        const created = usePdfStore.getState().annotations.find((a) => a.id === createdId)
+        if (created) {
+          setSelectedObject({ type: 'annotation', id: createdId, data: created })
+        }
+      }
+      penDraftPointsRef.current = []
+      setPenDraftPoints([])
+      setIsDrawing(false)
+      setStartPos(null)
+      setCurrentBox(null)
+      return
+    }
+
     if (
       isDrawing &&
       currentBox &&
@@ -643,20 +767,32 @@ export const PdfCanvasViewer: React.FC = () => {
           isModified: true,
         })
       } else if (inlineEditor.id) {
+        const resolvedWidth =
+          inlineEditor.width ??
+          (inlineEditor.alignment && inlineEditor.alignment !== 'left'
+            ? Math.min(60, Math.max(25, 94 - inlineEditor.x))
+            : undefined)
         updateAnnotation(inlineEditor.id, {
           text: finalText,
           runs: finalRuns,
           fontSize: inlineEditor.fontSize,
           color: inlineEditor.color,
           alignment: inlineEditor.alignment,
+          width: resolvedWidth,
           backgroundColor: inlineEditor.isWhiteout ? '#ffffff' : undefined,
         })
       } else {
+        const resolvedWidth =
+          inlineEditor.width ??
+          (inlineEditor.alignment && inlineEditor.alignment !== 'left'
+            ? Math.min(60, Math.max(25, 94 - inlineEditor.x))
+            : undefined)
         addAnnotation({
           type: 'text',
           pageNumber: currentPage,
           x: inlineEditor.x,
           y: inlineEditor.y,
+          width: resolvedWidth,
           text: finalText,
           runs: finalRuns,
           color: inlineEditor.color,
@@ -738,63 +874,143 @@ export const PdfCanvasViewer: React.FC = () => {
     e.stopPropagation()
     if (!canvasRef.current) return
 
-    let clickedAnnotation: AnnotationItem | undefined
-    if (type === 'annotation') {
-      setSelectedAnnId(id)
-      clickedAnnotation = annotations.find((a) => a.id === id)
-      if (clickedAnnotation) {
-        if (clickedAnnotation.type === 'text') {
-          setSelectedObject({ type: 'text', id, data: clickedAnnotation })
-        } else if (clickedAnnotation.type === 'image') {
-          setSelectedObject({ type: 'image', id, data: clickedAnnotation })
-        } else {
-          setSelectedObject({ type: 'annotation', id, data: clickedAnnotation })
-        }
-        setPropertiesOpen(true)
-      }
-    } else if (type === 'orig-text') {
-      const origTxt = originalTexts.find((t) => t.id === id)
-      if (origTxt) {
-        setSelectedObject({ type: 'text', id, data: origTxt })
-        setPropertiesOpen(true)
-      }
-    } else if (type === 'orig-image') {
-      const origImg = originalImages.find((img) => img.id === id)
-      if (origImg) {
-        setSelectedObject({ type: 'image', id, data: origImg })
-        setPropertiesOpen(true)
+    const isMultiToggle = e.ctrlKey || e.metaKey
 
-        // FAIL-SAFE: If dataUrl is not ready, snip directly from the active canvas
-        if (!origImg.dataUrl && !origImg.replacementDataUrl && canvasRef.current) {
-          try {
-            const canvas = canvasRef.current
-            const ox = Math.round(((origImg.origX ?? origImg.x) / 100) * canvas.width)
-            const oy = Math.round(((origImg.origY ?? origImg.y) / 100) * canvas.height)
-            const ow = Math.round(((origImg.origWidth ?? origImg.width) / 100) * canvas.width)
-            const oh = Math.round(((origImg.origHeight ?? origImg.height) / 100) * canvas.height)
-            const safeX = Math.max(0, Math.min(canvas.width - 2, ox))
-            const safeY = Math.max(0, Math.min(canvas.height - 2, oy))
-            const safeW = Math.max(2, Math.min(canvas.width - safeX, ow))
-            const safeH = Math.max(2, Math.min(canvas.height - safeY, oh))
-            if (safeW > 4 && safeH > 4) {
-              const tempCanvas = document.createElement('canvas')
-              tempCanvas.width = safeW
-              tempCanvas.height = safeH
-              const tCtx = tempCanvas.getContext('2d')
-              if (tCtx) {
-                tCtx.drawImage(canvas, safeX, safeY, safeW, safeH, 0, 0, safeW, safeH)
-                const captured = tempCanvas.toDataURL('image/png')
-                updateOriginalImage(id, {
+    // FAIL-SAFE: If orig-image dataUrl is not ready, snip directly from the active canvas
+    if (type === 'orig-image') {
+      const origImg = usePdfStore.getState().originalImages.find((img) => img.id === id)
+      if (origImg && !origImg.dataUrl && !origImg.replacementDataUrl && canvasRef.current) {
+        try {
+          const canvas = canvasRef.current
+          const ox = Math.round(((origImg.origX ?? origImg.x) / 100) * canvas.width)
+          const oy = Math.round(((origImg.origY ?? origImg.y) / 100) * canvas.height)
+          const ow = Math.round(((origImg.origWidth ?? origImg.width) / 100) * canvas.width)
+          const oh = Math.round(((origImg.origHeight ?? origImg.height) / 100) * canvas.height)
+          const safeX = Math.max(0, Math.min(canvas.width - 2, ox))
+          const safeY = Math.max(0, Math.min(canvas.height - 2, oy))
+          const safeW = Math.max(2, Math.min(canvas.width - safeX, ow))
+          const safeH = Math.max(2, Math.min(canvas.height - safeY, oh))
+          if (safeW > 4 && safeH > 4) {
+            const tempCanvas = document.createElement('canvas')
+            tempCanvas.width = safeW
+            tempCanvas.height = safeH
+            const tCtx = tempCanvas.getContext('2d')
+            if (tCtx) {
+              tCtx.drawImage(canvas, safeX, safeY, safeW, safeH, 0, 0, safeW, safeH)
+              const captured = tempCanvas.toDataURL('image/png')
+              updateOriginalImage(
+                id,
+                {
                   dataUrl: captured,
                   isModified: origImg.isModified || false,
-                })
-              }
+                },
+                { recordHistory: false }
+              )
             }
-          } catch (e) {
-            console.warn('Canvas snip on drag start failed:', e)
           }
+        } catch (err) {
+          console.warn('Canvas snip on drag start failed:', err)
         }
       }
+    }
+
+    // Ctrl+Click / Cmd+Click: Toggle this box in/out of multi-selection without dragging
+    if (isMultiToggle) {
+      toggleSelectedId(id)
+      const nextState = usePdfStore.getState()
+      if (nextState.selectedIds.length === 1) {
+        const onlyId = nextState.selectedIds[0]
+        const onlyAnn = nextState.annotations.find((a) => a.id === onlyId)
+        setSelectedAnnId(onlyAnn ? onlyId : null)
+      } else {
+        setSelectedAnnId(null)
+      }
+      return
+    }
+
+    const preState = usePdfStore.getState()
+    const currentSelSet = new Set(
+      preState.selectedIds.length > 0
+        ? preState.selectedIds
+        : preState.selectedObject
+          ? [preState.selectedObject.id]
+          : []
+    )
+    const wasPartOfMultiSelection = currentSelSet.has(id) && currentSelSet.size > 1
+
+    if (!wasPartOfMultiSelection) {
+      setSelectedIds([id])
+      setSelectedAnnId(type === 'annotation' ? id : null)
+    } else {
+      setSelectedAnnId(null)
+    }
+
+    const stateNow = usePdfStore.getState()
+    const clickedAnnotation =
+      type === 'annotation' ? stateNow.annotations.find((a) => a.id === id) : undefined
+
+    const activeSelIds =
+      stateNow.selectedIds.length > 0
+        ? stateNow.selectedIds
+        : [id]
+    const activeSelSet = new Set(activeSelIds)
+
+    const movingItems: Array<{
+      id: string
+      kind: 'annotation' | 'orig-text' | 'orig-image'
+      startX: number
+      startY: number
+    }> = []
+    for (const t of stateNow.originalTexts) {
+      if (t.pageNumber === currentPage && !t.isDeleted && activeSelSet.has(t.id)) {
+        movingItems.push({ id: t.id, kind: 'orig-text', startX: t.x, startY: t.y })
+      }
+    }
+    for (const im of stateNow.originalImages) {
+      if (im.pageNumber === currentPage && !im.isDeleted && activeSelSet.has(im.id)) {
+        movingItems.push({ id: im.id, kind: 'orig-image', startX: im.x, startY: im.y })
+      }
+    }
+    for (const a of stateNow.annotations) {
+      if (a.pageNumber === currentPage && activeSelSet.has(a.id)) {
+        movingItems.push({ id: a.id, kind: 'annotation', startX: a.x, startY: a.y })
+      }
+    }
+    if (!movingItems.some((m) => m.id === id)) {
+      movingItems.push({ id, kind: type, startX: currentX, startY: currentY })
+    }
+
+    // Measure element visual size & collect Canva-style snap candidates on currentPage
+    const targetEl = e.currentTarget as HTMLElement
+    const canvasRectInitial = canvasRef.current.getBoundingClientRect()
+    const targetRect = targetEl.getBoundingClientRect()
+    const itemW =
+      canvasRectInitial.width > 0
+        ? Math.max(1, (targetRect.width / canvasRectInitial.width) * 100)
+        : 10
+    const itemH =
+      canvasRectInitial.height > 0
+        ? Math.max(1, (targetRect.height / canvasRectInitial.height) * 100)
+        : 4
+
+    const xCandidates: number[] = [5, 50, 95]
+    const yCandidates: number[] = [5, 50, 95]
+    for (const t of stateNow.originalTexts) {
+      if (t.pageNumber !== currentPage || t.isDeleted || activeSelSet.has(t.id)) continue
+      xCandidates.push(t.x, t.x + t.width / 2, t.x + t.width)
+      yCandidates.push(t.y, t.y + t.height / 2, t.y + t.height)
+    }
+    for (const im of stateNow.originalImages) {
+      if (im.pageNumber !== currentPage || im.isDeleted || activeSelSet.has(im.id)) continue
+      xCandidates.push(im.x, im.x + im.width / 2, im.x + im.width)
+      yCandidates.push(im.y, im.y + im.height / 2, im.y + im.height)
+    }
+    for (const a of stateNow.annotations) {
+      if (a.pageNumber !== currentPage || activeSelSet.has(a.id)) continue
+      xCandidates.push(a.x)
+      if (a.width) xCandidates.push(a.x + a.width / 2, a.x + a.width)
+      yCandidates.push(a.y)
+      if (a.height) yCandidates.push(a.y + a.height / 2, a.y + a.height)
     }
 
     dragRef.current = {
@@ -828,25 +1044,119 @@ export const PdfCanvasViewer: React.FC = () => {
       const deltaYPercent =
         ((moveEvent.clientY - dragRef.current.startClientY) / canvasRect.height) * 100
 
-      const nextX = Math.max(0, Math.min(95, dragRef.current.startX + deltaXPercent))
-      const nextY = Math.max(0, Math.min(95, dragRef.current.startY + deltaYPercent))
+      let nextX = Math.max(0, Math.min(95, dragRef.current.startX + deltaXPercent))
+      let nextY = Math.max(0, Math.min(95, dragRef.current.startY + deltaYPercent))
+
+      const activeGuidesX: number[] = []
+      const activeGuidesY: number[] = []
+      const SNAP_THRESHOLD = 0.85
+
+      if (!moveEvent.altKey) {
+        let bestXDist = SNAP_THRESHOLD
+        let bestXPos = nextX
+        let matchedXGuide: number | null = null
+        for (const c of xCandidates) {
+          const dLeft = Math.abs(nextX - c)
+          if (dLeft < bestXDist) {
+            bestXDist = dLeft
+            bestXPos = c
+            matchedXGuide = c
+          }
+          const dCenter = Math.abs(nextX + itemW / 2 - c)
+          if (dCenter < bestXDist) {
+            bestXDist = dCenter
+            bestXPos = c - itemW / 2
+            matchedXGuide = c
+          }
+          const dRight = Math.abs(nextX + itemW - c)
+          if (dRight < bestXDist) {
+            bestXDist = dRight
+            bestXPos = c - itemW
+            matchedXGuide = c
+          }
+        }
+        if (matchedXGuide !== null) {
+          nextX = Math.max(0, Math.min(95, bestXPos))
+          activeGuidesX.push(matchedXGuide)
+        }
+
+        let bestYDist = SNAP_THRESHOLD
+        let bestYPos = nextY
+        let matchedYGuide: number | null = null
+        for (const c of yCandidates) {
+          const dTop = Math.abs(nextY - c)
+          if (dTop < bestYDist) {
+            bestYDist = dTop
+            bestYPos = c
+            matchedYGuide = c
+          }
+          const dMid = Math.abs(nextY + itemH / 2 - c)
+          if (dMid < bestYDist) {
+            bestYDist = dMid
+            bestYPos = c - itemH / 2
+            matchedYGuide = c
+          }
+          const dBot = Math.abs(nextY + itemH - c)
+          if (dBot < bestYDist) {
+            bestYDist = dBot
+            bestYPos = c - itemH
+            matchedYGuide = c
+          }
+        }
+        if (matchedYGuide !== null) {
+          nextY = Math.max(0, Math.min(95, bestYPos))
+          activeGuidesY.push(matchedYGuide)
+        }
+      }
+
+      setSnapGuides({ x: activeGuidesX, y: activeGuidesY })
+
+      if (movingItems.length > 1) {
+        const appliedDx = nextX - dragRef.current.startX
+        const appliedDy = nextY - dragRef.current.startY
+        moveObjectsByDelta(
+          movingItems.map((m) => ({
+            id: m.id,
+            kind: m.kind,
+            x: Math.round(Math.max(0, Math.min(95, m.startX + appliedDx)) * 10) / 10,
+            y: Math.round(Math.max(0, Math.min(95, m.startY + appliedDy)) * 10) / 10,
+          })),
+          { recordHistory: false }
+        )
+        return
+      }
+
       const roundedX = Math.round(nextX * 10) / 10
       const roundedY = Math.round(nextY * 10) / 10
 
       if (dragRef.current.type === 'annotation') {
-        updateAnnotation(dragRef.current.id, { x: roundedX, y: roundedY })
+        updateAnnotation(dragRef.current.id, { x: roundedX, y: roundedY }, { recordHistory: false })
       } else if (dragRef.current.type === 'orig-text') {
-        updateOriginalText(dragRef.current.id, { x: roundedX, y: roundedY, isModified: true })
+        updateOriginalText(
+          dragRef.current.id,
+          { x: roundedX, y: roundedY, isModified: true },
+          { recordHistory: false }
+        )
       } else if (dragRef.current.type === 'orig-image') {
-        updateOriginalImage(dragRef.current.id, { x: roundedX, y: roundedY, isModified: true })
+        updateOriginalImage(
+          dragRef.current.id,
+          { x: roundedX, y: roundedY, isModified: true },
+          { recordHistory: false }
+        )
       }
     }
 
     const onGlobalMouseUp = () => {
-      if (!hasDragged && clickedAnnotation?.type === 'comment') {
+      setSnapGuides({ x: [], y: [] })
+      if (!hasDragged && wasPartOfMultiSelection) {
+        setSelectedIds([id])
+        setSelectedAnnId(type === 'annotation' ? id : null)
+      } else if (!hasDragged && clickedAnnotation?.type === 'comment') {
         setOpenCommentId((prev) =>
           prev === clickedAnnotation!.id ? null : clickedAnnotation!.id
         )
+      } else if (hasDragged) {
+        commitHistorySnapshot()
       }
       dragRef.current = null
       window.removeEventListener('mousemove', onGlobalMouseMove)
@@ -874,9 +1184,11 @@ export const PdfCanvasViewer: React.FC = () => {
     const canvasRect = canvasRef.current.getBoundingClientRect()
     const startClientX = e.clientX
     const aspect = currentW / currentH
+    let changed = false
 
     const onMove = (moveEv: MouseEvent) => {
       const deltaXPercent = ((moveEv.clientX - startClientX) / canvasRect.width) * 100
+      if (Math.abs(deltaXPercent) > 0.05) changed = true
       let nextW = currentW
       let nextH = currentH
       let nextX = currentX
@@ -900,16 +1212,21 @@ export const PdfCanvasViewer: React.FC = () => {
         nextY = currentY + (currentH - nextH)
       }
 
-      updateOriginalImage(imgId, {
-        x: Math.round(nextX * 10) / 10,
-        y: Math.round(nextY * 10) / 10,
-        width: Math.round(nextW * 10) / 10,
-        height: Math.round(nextH * 10) / 10,
-        isModified: true,
-      })
+      updateOriginalImage(
+        imgId,
+        {
+          x: Math.round(nextX * 10) / 10,
+          y: Math.round(nextY * 10) / 10,
+          width: Math.round(nextW * 10) / 10,
+          height: Math.round(nextH * 10) / 10,
+          isModified: true,
+        },
+        { recordHistory: false }
+      )
     }
 
     const onUp = () => {
+      if (changed) commitHistorySnapshot()
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
     }
@@ -935,9 +1252,11 @@ export const PdfCanvasViewer: React.FC = () => {
 
     const canvasRect = canvasRef.current.getBoundingClientRect()
     const startClientX = e.clientX
+    let changed = false
 
     const onMove = (moveEv: MouseEvent) => {
       const deltaXPercent = ((moveEv.clientX - startClientX) / canvasRect.width) * 100
+      if (Math.abs(deltaXPercent) > 0.05) changed = true
 
       let nextX = currentX
       let nextY = currentY
@@ -983,17 +1302,22 @@ export const PdfCanvasViewer: React.FC = () => {
         nextFontSize = Math.max(6, Math.min(120, Math.round(startFontSize * scaleFactor * 10) / 10))
       }
 
-      updateOriginalText(txtId, {
-        x: Math.round(nextX * 10) / 10,
-        y: Math.round(nextY * 10) / 10,
-        width: Math.round(nextW * 10) / 10,
-        height: Math.round(nextH * 10) / 10,
-        fontSize: nextFontSize,
-        isModified: true,
-      })
+      updateOriginalText(
+        txtId,
+        {
+          x: Math.round(nextX * 10) / 10,
+          y: Math.round(nextY * 10) / 10,
+          width: Math.round(nextW * 10) / 10,
+          height: Math.round(nextH * 10) / 10,
+          fontSize: nextFontSize,
+          isModified: true,
+        },
+        { recordHistory: false }
+      )
     }
 
     const onUp = () => {
+      if (changed) commitHistorySnapshot()
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
     }
@@ -1035,22 +1359,120 @@ export const PdfCanvasViewer: React.FC = () => {
     const origH = ann.height || 15
     const preserveAspect = ann.type === 'image' || ann.type === 'signature'
     const aspect = origW / Math.max(1, origH)
+    let changed = false
 
     const onMove = (moveEv: MouseEvent) => {
       const dxPct = ((moveEv.clientX - startX) / canvasRect.width) * 100
       const dyPct = ((moveEv.clientY - startY) / canvasRect.height) * 100
+      if (Math.abs(dxPct) > 0.05 || Math.abs(dyPct) > 0.05) changed = true
       const nextW = Math.max(4, Math.min(95 - ann.x, origW + dxPct))
       const nextH = preserveAspect
         ? Math.max(3, Math.min(95 - ann.y, nextW / aspect))
         : Math.max(2, Math.min(95 - ann.y, origH + dyPct))
 
-      updateAnnotation(ann.id, {
-        width: Math.round(nextW * 10) / 10,
-        height: Math.round(nextH * 10) / 10,
-      })
+      updateAnnotation(
+        ann.id,
+        {
+          width: Math.round(nextW * 10) / 10,
+          height: Math.round(nextH * 10) / 10,
+        },
+        { recordHistory: false }
+      )
     }
 
     const onUp = () => {
+      if (changed) commitHistorySnapshot()
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+    }
+
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }
+
+  // Canva-Style Resize for Added Text Annotations (Side handles = wrap width, Corner handles = scale font size)
+  const startResizeAnnotationText = (
+    e: React.MouseEvent,
+    ann: AnnotationItem,
+    handle: 'se' | 'sw' | 'ne' | 'nw' | 'e' | 'w',
+    measuredW: number,
+    measuredH: number
+  ) => {
+    e.preventDefault()
+    e.stopPropagation()
+    if (!canvasRef.current) return
+
+    const canvasRect = canvasRef.current.getBoundingClientRect()
+    const startClientX = e.clientX
+    const currentX = ann.x
+    const currentY = ann.y
+    const currentW = ann.width || measuredW
+    const currentH = ann.height || measuredH
+    const startFontSize = ann.fontSize || 14
+    let changed = false
+
+    const onMove = (moveEv: MouseEvent) => {
+      const deltaXPercent = ((moveEv.clientX - startClientX) / canvasRect.width) * 100
+      if (Math.abs(deltaXPercent) > 0.05) changed = true
+
+      if (handle === 'e') {
+        const nextW = Math.max(4, Math.min(98 - currentX, currentW + deltaXPercent))
+        updateAnnotation(
+          ann.id,
+          { width: Math.round(nextW * 10) / 10 },
+          { recordHistory: false }
+        )
+        return
+      }
+      if (handle === 'w') {
+        const nextW = Math.max(4, Math.min(currentX + currentW, currentW - deltaXPercent))
+        const nextX = currentX + (currentW - nextW)
+        updateAnnotation(
+          ann.id,
+          {
+            x: Math.round(nextX * 10) / 10,
+            width: Math.round(nextW * 10) / 10,
+          },
+          { recordHistory: false }
+        )
+        return
+      }
+
+      let nextX = currentX
+      let nextY = currentY
+      let scaleFactor = 1.0
+      let nextW = currentW
+
+      if (handle === 'se' || handle === 'ne') {
+        scaleFactor = Math.max(0.35, (currentW + deltaXPercent) / Math.max(1, currentW))
+        nextW = currentW * scaleFactor
+        if (handle === 'ne') {
+          nextY = Math.max(0, currentY + currentH * (1 - scaleFactor))
+        }
+      } else {
+        scaleFactor = Math.max(0.35, (currentW - deltaXPercent) / Math.max(1, currentW))
+        nextW = currentW * scaleFactor
+        nextX = Math.max(0, currentX + (currentW - nextW))
+        if (handle === 'nw') {
+          nextY = Math.max(0, currentY + currentH * (1 - scaleFactor))
+        }
+      }
+
+      const nextFontSize = Math.max(8, Math.min(120, Math.round(startFontSize * scaleFactor * 10) / 10))
+      updateAnnotation(
+        ann.id,
+        {
+          x: Math.round(nextX * 10) / 10,
+          y: Math.round(nextY * 10) / 10,
+          width: Math.round(nextW * 10) / 10,
+          fontSize: nextFontSize,
+        },
+        { recordHistory: false }
+      )
+    }
+
+    const onUp = () => {
+      if (changed) commitHistorySnapshot()
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
     }
@@ -1189,6 +1611,11 @@ export const PdfCanvasViewer: React.FC = () => {
           usePdfStore.getState().setZoom(1.0)
           return
         }
+        if (e.key.toLowerCase() === 'f' && !e.shiftKey) {
+          e.preventDefault()
+          setFindOpen(true)
+          return
+        }
         if (e.key.toLowerCase() === 's' && !e.shiftKey) {
           e.preventDefault()
           if (inlineEditor.visible) {
@@ -1205,42 +1632,156 @@ export const PdfCanvasViewer: React.FC = () => {
       if (
         target.tagName === 'INPUT' ||
         target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
         target.isContentEditable ||
-        inlineEditor.visible
+        inlineEditor.visible ||
+        commentDraft.visible
       ) {
         return
       }
 
-      // Alignment shortcuts (Ctrl+L, Ctrl+E, Ctrl+R, Ctrl+J) when a text object is selected
+      // Select All boxes on current page (Ctrl+A) when not typing inside a text field
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+        e.preventDefault()
+        const state = usePdfStore.getState()
+        const count = selectAllOnPage(state.currentPage)
+        const nextIds = usePdfStore.getState().selectedIds
+        if (nextIds.length === 1) {
+          const singleAnn = usePdfStore.getState().annotations.find((a) => a.id === nextIds[0])
+          setSelectedAnnId(singleAnn ? singleAnn.id : null)
+        } else {
+          setSelectedAnnId(null)
+        }
+        if (count > 0) {
+          showToast(`${count} box pada halaman dipilih`)
+        } else {
+          showToast('Tidak ada box pada halaman ini')
+        }
+        return
+      }
+
+      // Undo / Redo shortcuts (Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z)
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        e.preventDefault()
+        usePdfStore.getState().undo()
+        return
+      }
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))
+      ) {
+        e.preventDefault()
+        usePdfStore.getState().redo()
+        return
+      }
+
+      // Copy / Paste / Duplicate shortcuts (Ctrl+C, Ctrl+V, Ctrl+D)
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+        const textSel = window.getSelection()?.toString()
+        if (!textSel) {
+          const state = usePdfStore.getState()
+          if (state.selectedIds.length > 0 || state.selectedObject || selectedAnnId) {
+            e.preventDefault()
+            state.copySelectedObject(state.selectedIds.length > 0 ? state.selectedIds : selectedAnnId)
+            return
+          }
+        }
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
+        const state = usePdfStore.getState()
+        if (state.clipboardItems.length > 0 || state.clipboardItem) {
+          e.preventDefault()
+          const firstId = state.pasteClipboardObject()
+          const nextIds = usePdfStore.getState().selectedIds
+          setSelectedAnnId(nextIds.length === 1 ? firstId : null)
+          return
+        }
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
+        const state = usePdfStore.getState()
+        if (state.selectedIds.length > 0 || state.selectedObject || selectedAnnId) {
+          e.preventDefault()
+          const firstId = state.duplicateSelectedObject(
+            state.selectedIds.length > 0 ? state.selectedIds : selectedAnnId
+          )
+          const nextIds = usePdfStore.getState().selectedIds
+          setSelectedAnnId(nextIds.length === 1 ? firstId : null)
+          return
+        }
+      }
+
+      // Alignment shortcuts (Ctrl+L, Ctrl+E, Ctrl+R, Ctrl+J) when text box(es) selected
       if ((e.ctrlKey || e.metaKey) && ['l', 'e', 'r', 'j'].includes(e.key.toLowerCase())) {
         const state = usePdfStore.getState()
-        const selObj = state.selectedObject
-        if (selObj?.type === 'text') {
-          e.preventDefault()
-          const keyMap: Record<string, 'left' | 'center' | 'right' | 'justify'> = {
-            l: 'left',
-            e: 'center',
-            r: 'right',
-            j: 'justify',
+        const keyMap: Record<string, 'left' | 'center' | 'right' | 'justify'> = {
+          l: 'left',
+          e: 'center',
+          r: 'right',
+          j: 'justify',
+        }
+        const nextAlign = keyMap[e.key.toLowerCase()]
+
+        if (state.selectedIds.length > 1) {
+          const hasText = state.selectedIds.some(
+            (sid) =>
+              state.originalTexts.some((t) => t.id === sid && !t.isDeleted) ||
+              state.annotations.some((a) => a.id === sid && a.type === 'text')
+          )
+          if (hasText) {
+            e.preventDefault()
+            applyBulkAlignment(state.selectedIds, nextAlign)
+            return
           }
-          const nextAlign = keyMap[e.key.toLowerCase()]
-          const isOrig = state.originalTexts.some((t) => t.id === selObj.id)
+        }
+
+        const selObj = state.selectedObject
+        const targetId = selObj?.type === 'text' ? selObj.id : selectedAnnId
+        const isAnnText = targetId
+          ? state.annotations.some((a) => a.id === targetId && a.type === 'text')
+          : false
+        const isOrig = targetId ? state.originalTexts.some((t) => t.id === targetId) : false
+
+        if (targetId && (isOrig || isAnnText)) {
+          e.preventDefault()
           if (isOrig) {
-            updateOriginalText(selObj.id, { alignment: nextAlign, isModified: true })
+            updateOriginalText(targetId, { alignment: nextAlign, isModified: true })
           } else {
-            updateAnnotation(selObj.id, { alignment: nextAlign })
+            const annItem = state.annotations.find((a) => a.id === targetId)
+            const patch: Partial<AnnotationItem> = { alignment: nextAlign }
+            if (annItem && nextAlign !== 'left' && !annItem.width) {
+              patch.width = Math.min(60, Math.max(25, 94 - annItem.x))
+            }
+            updateAnnotation(targetId, patch)
           }
           return
         }
       }
 
-      // Formatting shortcuts (Ctrl+B, Ctrl+I, Ctrl+U) when a text object is selected
+      // Formatting shortcuts (Ctrl+B, Ctrl+I, Ctrl+U) when text box(es) selected
       if ((e.ctrlKey || e.metaKey) && ['b', 'i', 'u'].includes(e.key.toLowerCase())) {
         const state = usePdfStore.getState()
+        const cmd = e.key.toLowerCase()
+        if (state.selectedIds.length > 1) {
+          const hasText = state.selectedIds.some(
+            (sid) =>
+              state.originalTexts.some((t) => t.id === sid && !t.isDeleted) ||
+              state.annotations.some((a) => a.id === sid && a.type === 'text')
+          )
+          if (hasText) {
+            e.preventDefault()
+            const fmtMap: Record<string, 'bold' | 'italic' | 'underline'> = {
+              b: 'bold',
+              i: 'italic',
+              u: 'underline',
+            }
+            applyBulkTextFormat(state.selectedIds, fmtMap[cmd])
+            return
+          }
+        }
+
         const selObj = state.selectedObject
         if (selObj?.type === 'text') {
           e.preventDefault()
-          const cmd = e.key.toLowerCase()
           const isOrig = state.originalTexts.some((t) => t.id === selObj.id)
           const item = isOrig
             ? state.originalTexts.find((t) => t.id === selObj.id)
@@ -1278,18 +1819,36 @@ export const PdfCanvasViewer: React.FC = () => {
       }
 
       if (e.key === 'Escape') {
-        setSelectedObject(null)
+        clearSelection()
         setSelectedAnnId(null)
         return
       }
 
       if (e.key === 'Delete' || e.key === 'Backspace') {
+        const state = usePdfStore.getState()
+        if (state.selectedIds.length > 0) {
+          e.preventDefault()
+          deleteSelectedObjects(state.selectedIds)
+          setSelectedAnnId(null)
+          return
+        }
         if (selectedObject?.type === 'image') {
           e.preventDefault()
-          deleteOriginalImage(selectedObject.id)
+          if (state.originalImages.some((im) => im.id === selectedObject.id)) {
+            deleteOriginalImage(selectedObject.id)
+          } else {
+            removeAnnotation(selectedObject.id)
+          }
         } else if (selectedObject?.type === 'text') {
           e.preventDefault()
-          deleteOriginalText(selectedObject.id)
+          if (state.originalTexts.some((t) => t.id === selectedObject.id)) {
+            deleteOriginalText(selectedObject.id)
+          } else {
+            removeAnnotation(selectedObject.id)
+          }
+        } else if (selectedObject?.type === 'annotation') {
+          e.preventDefault()
+          removeAnnotation(selectedObject.id)
         } else if (selectedAnnId) {
           e.preventDefault()
           removeAnnotation(selectedAnnId)
@@ -1301,11 +1860,20 @@ export const PdfCanvasViewer: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [
     selectedObject,
+    selectedIds,
     selectedAnnId,
     inlineEditor.visible,
+    commentDraft.visible,
     deleteOriginalImage,
     deleteOriginalText,
+    deleteSelectedObjects,
     removeAnnotation,
+    selectAllOnPage,
+    clearSelection,
+    applyBulkAlignment,
+    applyBulkTextFormat,
+    setFindOpen,
+    showToast,
   ])
 
   // Mouse wheel with Ctrl and Touchpad Pinch-to-zoom on container
@@ -1418,6 +1986,7 @@ export const PdfCanvasViewer: React.FC = () => {
     activeTool === 'circle' ||
     activeTool === 'line' ||
     activeTool === 'arrow' ||
+    activeTool === 'pen' ||
     activeTool === 'redact'
 
   return (
@@ -1463,7 +2032,10 @@ export const PdfCanvasViewer: React.FC = () => {
             (img.origWidth !== undefined && Math.abs(img.width - img.origWidth) > 0.2) ||
             (img.origHeight !== undefined && Math.abs(img.height - img.origHeight) > 0.2)
           const isModified = !!img.isModified || isMoved || isScaled
-          const isSelected = selectedObject?.type === 'image' && selectedObject.id === img.id
+          const isMultiSelect = selectedIds.length > 1
+          const isSelected =
+            selectedIds.includes(img.id) ||
+            (selectedObject?.type === 'image' && selectedObject.id === img.id)
 
           const origX = img.origX ?? img.x
           const origY = img.origY ?? img.y
@@ -1515,14 +2087,14 @@ export const PdfCanvasViewer: React.FC = () => {
                 <div
                   onClick={(e) => {
                     e.stopPropagation()
-                    setSelectedObject({ type: 'image', id: img.id, data: img })
-                    setPropertiesOpen(true)
                   }}
                   onMouseDown={(e) =>
                     startDragItem(e, img.id, 'orig-image', img.x, img.y)
                   }
                   className={`absolute z-26 cursor-pointer rounded-xs transition-all group ${isSelected
-                    ? 'ring-2 ring-brand-violet'
+                    ? isMultiSelect
+                      ? 'ring-2 ring-brand-violet bg-brand-violet/10'
+                      : 'ring-2 ring-brand-violet'
                     : 'hover:ring-1 hover:ring-brand-violet/60'
                     }`}
                   style={{
@@ -1531,10 +2103,10 @@ export const PdfCanvasViewer: React.FC = () => {
                     width: `${img.width}%`,
                     height: `${img.height}%`,
                   }}
-                  title="Klik untuk memilih gambar, geser untuk pindahkan"
+                  title="Klik untuk memilih gambar, Ctrl+Klik untuk pilih beberapa box, geser untuk pindahkan"
                 >
-                  {/* Canva-Style 4 Corner Resize Dots */}
-                  {isSelected && (
+                  {/* Canva-Style 4 Corner Resize Dots (only when single selected) */}
+                  {isSelected && !isMultiSelect && (
                     <>
                       <div
                         className="absolute -top-1 -left-1 w-2.5 h-2.5 bg-white border border-brand-violet rounded-full shadow-xs cursor-nw-resize hover:scale-125 transition-transform"
@@ -1634,7 +2206,11 @@ export const PdfCanvasViewer: React.FC = () => {
         {pageOriginalTexts.map((txt) => {
           const isDeleted = !!txt.isDeleted
           const isModified = !!txt.isModified
-          const isSelected = selectedObject?.type === 'text' && selectedObject.id === txt.id
+          const isMultiSelect = selectedIds.length > 1
+          const isSelected =
+            selectedIds.includes(txt.id) ||
+            (selectedObject?.type === 'text' && selectedObject.id === txt.id)
+          const isFindMatch = Boolean(activeFindHighlight && activeFindHighlight.id === txt.id)
           const isEditingThis = inlineEditor.visible && inlineEditor.id === txt.id
 
           const origX = txt.origX ?? txt.x
@@ -1666,17 +2242,20 @@ export const PdfCanvasViewer: React.FC = () => {
                 <div
                   onClick={(e) => {
                     e.stopPropagation()
-                    setSelectedObject({ type: 'text', id: txt.id, data: txt })
-                    setPropertiesOpen(true)
                   }}
                   onDoubleClick={(e) => handleDoubleClickOriginalText(e, txt)}
                   onMouseDown={(e) =>
                     startDragItem(e, txt.id, 'orig-text', txt.x, txt.y)
                   }
-                  className={`absolute z-25 cursor-pointer rounded-xs select-none transition-all group ${isSelected
-                    ? 'ring-2 ring-brand-violet'
-                    : 'hover:ring-1 hover:ring-brand-violet/70'
-                    }`}
+                  className={`absolute z-25 cursor-pointer rounded-xs select-none transition-all group ${
+                    isFindMatch
+                      ? 'ring-2 ring-amber-400 bg-amber-400/20'
+                      : isSelected
+                        ? isMultiSelect
+                          ? 'ring-2 ring-brand-violet bg-brand-violet/10'
+                          : 'ring-2 ring-brand-violet'
+                        : 'hover:ring-1 hover:ring-brand-violet/70'
+                  }`}
                   style={{
                     left: `${txt.x}%`,
                     top: `${txt.y}%`,
@@ -1687,7 +2266,7 @@ export const PdfCanvasViewer: React.FC = () => {
                     height: isModified ? undefined : `${Math.max(txt.height, 1.2)}%`,
                     backgroundColor: 'transparent',
                   }}
-                  title="Double-click untuk edit teks, geser untuk pindahkan, tarik pegangan untuk ubah ukuran"
+                  title="Double-click untuk edit teks, Ctrl+Klik untuk pilih beberapa box, geser untuk pindahkan"
                 >
                   {/* Living modified text content */}
                   {isModified && (
@@ -1724,8 +2303,8 @@ export const PdfCanvasViewer: React.FC = () => {
                     </span>
                   )}
 
-                  {/* Canva-Style Interactive Text Resize Handles */}
-                  {isSelected && (
+                  {/* Canva-Style Interactive Text Resize Handles (only when single selected) */}
+                  {isSelected && !isMultiSelect && (
                     <>
                       {/* 4 Corner Dots: Scale Font Size ("ngebesarin / ngecilin tulisan") */}
                       <div
@@ -1817,6 +2396,40 @@ export const PdfCanvasViewer: React.FC = () => {
                         >
                           <Plus className="w-3 h-3" />
                         </button>
+                        <div className="w-px h-3 bg-slate-700 mx-0.5" />
+                        {/* Quick Alignment: Left (Ctrl+L), Center (Ctrl+E), Right (Ctrl+R), Justify (Ctrl+J) */}
+                        {(
+                          [
+                            { id: 'left' as const, icon: AlignLeft, title: 'Rata Kiri (Ctrl+L)' },
+                            { id: 'center' as const, icon: AlignCenter, title: 'Rata Tengah (Ctrl+E)' },
+                            { id: 'right' as const, icon: AlignRight, title: 'Rata Kanan (Ctrl+R)' },
+                            { id: 'justify' as const, icon: AlignJustify, title: 'Justify (Ctrl+J)' },
+                          ] as const
+                        ).map((opt) => {
+                          const Icon = opt.icon
+                          const active = (txt.alignment || 'left') === opt.id
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                updateOriginalText(txt.id, {
+                                  alignment: opt.id,
+                                  isModified: true,
+                                })
+                              }}
+                              className={`p-0.5 rounded flex items-center transition-colors ${
+                                active
+                                  ? 'bg-brand-violet text-white'
+                                  : 'text-slate-400 hover:text-white hover:bg-[#202534]'
+                              }`}
+                              title={opt.title}
+                            >
+                              <Icon className="w-3 h-3" />
+                            </button>
+                          )
+                        })}
                         <div className="w-px h-3 bg-slate-700 mx-0.5" />
                         <button
                           onClick={(e) => {
@@ -1936,7 +2549,12 @@ export const PdfCanvasViewer: React.FC = () => {
             const isEditingThis = inlineEditor.visible && inlineEditor.id === ann.id
             if (isEditingThis) return null
 
-            const isSelected = selectedAnnId === ann.id
+            const isMultiSelect = selectedIds.length > 1
+            const isSelected =
+              selectedIds.includes(ann.id) ||
+              selectedAnnId === ann.id ||
+              selectedObject?.id === ann.id
+            const isFindMatch = Boolean(activeFindHighlight && activeFindHighlight.id === ann.id)
             const isCommentOpen = ann.type === 'comment' && openCommentId === ann.id
 
             return (
@@ -1953,9 +2571,13 @@ export const PdfCanvasViewer: React.FC = () => {
                 className={`absolute pointer-events-auto group cursor-grab active:cursor-grabbing select-none rounded ${
                   ann.type === 'comment'
                     ? ''
-                    : isSelected
-                      ? 'ring-2 ring-brand-violet ring-dashed'
-                      : 'hover:ring-1 hover:ring-brand-violet hover:ring-dashed'
+                    : isFindMatch
+                      ? 'ring-2 ring-amber-400 bg-amber-400/15'
+                      : isSelected
+                        ? isMultiSelect
+                          ? 'ring-2 ring-brand-violet bg-brand-violet/10'
+                          : 'ring-2 ring-brand-violet ring-dashed'
+                        : 'hover:ring-1 hover:ring-brand-violet hover:ring-dashed'
                 }`}
                 style={{
                   left: `${ann.x}%`,
@@ -2080,7 +2702,7 @@ export const PdfCanvasViewer: React.FC = () => {
                 {/* Text / Whiteout Replace */}
                 {ann.type === 'text' && (
                   <div
-                    className={`whitespace-pre-wrap font-sans px-1 py-0.5 leading-normal rounded-none transition-colors ${ann.backgroundColor ? 'bg-white' : ''
+                    className={`w-full whitespace-pre-wrap font-sans px-1 py-0.5 leading-normal rounded-none transition-colors ${ann.backgroundColor ? 'bg-white' : ''
                       }`}
                     style={{
                       color: ann.color || '#0f172a',
@@ -2089,6 +2711,8 @@ export const PdfCanvasViewer: React.FC = () => {
                       textAlign: ann.alignment || 'left',
                       textAlignLast: ann.alignment === 'justify' ? 'left' : undefined,
                       backgroundColor: ann.backgroundColor || undefined,
+                      wordBreak: 'normal',
+                      overflowWrap: 'break-word',
                     }}
                     title="Klik dan tahan untuk geser, double-click untuk edit teks"
                   >
@@ -2102,7 +2726,7 @@ export const PdfCanvasViewer: React.FC = () => {
                           color: run.color || undefined,
                         }}
                       >
-                        {run.text}
+                        {ann.alignment === 'justify' ? run.text.replace(/\n/g, ' ') : run.text}
                       </span>
                     ))}
                   </div>
@@ -2141,6 +2765,26 @@ export const PdfCanvasViewer: React.FC = () => {
                   </svg>
                 )}
 
+                {/* Freehand Pen */}
+                {ann.type === 'pen' && ann.points && ann.points.length > 1 && (
+                  <svg
+                    className="w-full h-full overflow-visible pointer-events-none"
+                    viewBox="0 0 100 100"
+                    preserveAspectRatio="none"
+                  >
+                    <polyline
+                      fill="none"
+                      stroke={ann.color || '#8b5cf6'}
+                      strokeWidth={Math.max(2, (ann.strokeWidth || 2) * effectiveScale)}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      vectorEffect="non-scaling-stroke"
+                      opacity={ann.opacity ?? 1}
+                      points={ann.points.map((pt) => `${pt.x},${pt.y}`).join(' ')}
+                    />
+                  </svg>
+                )}
+
                 {/* Signature / Image */}
                 {(ann.type === 'signature' || ann.type === 'image') && ann.dataUrl && (
                   <div
@@ -2158,12 +2802,85 @@ export const PdfCanvasViewer: React.FC = () => {
                   </div>
                 )}
 
+                {/* Side Width & Corner Resize Handles for Added Text Boxes */}
+                {isSelected && !isMultiSelect && ann.type === 'text' && (
+                  <>
+                    {(
+                      [
+                        { h: 'nw' as const, cls: '-top-1.5 -left-1.5 cursor-nwse-resize', title: 'Tarik sudut untuk ubah ukuran huruf' },
+                        { h: 'ne' as const, cls: '-top-1.5 -right-1.5 cursor-nesw-resize', title: 'Tarik sudut untuk ubah ukuran huruf' },
+                        { h: 'sw' as const, cls: '-bottom-1.5 -left-1.5 cursor-nesw-resize', title: 'Tarik sudut untuk ubah ukuran huruf' },
+                        { h: 'se' as const, cls: '-bottom-1.5 -right-1.5 cursor-nwse-resize', title: 'Tarik sudut untuk ubah ukuran huruf' },
+                      ] as const
+                    ).map((dot) => (
+                      <div
+                        key={dot.h}
+                        className={`absolute ${dot.cls} w-3 h-3 bg-white border-2 border-brand-violet rounded-full shadow-md hover:scale-125 transition-transform z-40`}
+                        onMouseDown={(e) => {
+                          const boxEl = (e.currentTarget as HTMLElement).parentElement
+                          const cRect = canvasRef.current?.getBoundingClientRect()
+                          const bRect = boxEl?.getBoundingClientRect()
+                          const mW =
+                            cRect && bRect && cRect.width > 0
+                              ? Math.max(4, (bRect.width / cRect.width) * 100)
+                              : 20
+                          const mH =
+                            cRect && bRect && cRect.height > 0
+                              ? Math.max(2, (bRect.height / cRect.height) * 100)
+                              : 5
+                          startResizeAnnotationText(e, ann, dot.h, mW, mH)
+                        }}
+                        title={dot.title}
+                      />
+                    ))}
+
+                    <div
+                      className="absolute top-1/2 -right-1.5 -translate-y-1/2 w-2.5 h-4 bg-brand-violet border border-white rounded-full shadow-md cursor-ew-resize hover:scale-125 transition-transform z-40"
+                      onMouseDown={(e) => {
+                        const boxEl = (e.currentTarget as HTMLElement).parentElement
+                        const cRect = canvasRef.current?.getBoundingClientRect()
+                        const bRect = boxEl?.getBoundingClientRect()
+                        const mW =
+                          cRect && bRect && cRect.width > 0
+                            ? Math.max(4, (bRect.width / cRect.width) * 100)
+                            : 20
+                        const mH =
+                          cRect && bRect && cRect.height > 0
+                            ? Math.max(2, (bRect.height / cRect.height) * 100)
+                            : 5
+                        startResizeAnnotationText(e, ann, 'e', mW, mH)
+                      }}
+                      title="Tarik ke samping untuk mengatur batas lebar / wrap teks"
+                    />
+                    <div
+                      className="absolute top-1/2 -left-1.5 -translate-y-1/2 w-2.5 h-4 bg-brand-violet border border-white rounded-full shadow-md cursor-ew-resize hover:scale-125 transition-transform z-40"
+                      onMouseDown={(e) => {
+                        const boxEl = (e.currentTarget as HTMLElement).parentElement
+                        const cRect = canvasRef.current?.getBoundingClientRect()
+                        const bRect = boxEl?.getBoundingClientRect()
+                        const mW =
+                          cRect && bRect && cRect.width > 0
+                            ? Math.max(4, (bRect.width / cRect.width) * 100)
+                            : 20
+                        const mH =
+                          cRect && bRect && cRect.height > 0
+                            ? Math.max(2, (bRect.height / cRect.height) * 100)
+                            : 5
+                        startResizeAnnotationText(e, ann, 'w', mW, mH)
+                      }}
+                      title="Tarik ke samping untuk mengatur batas lebar / wrap teks"
+                    />
+                  </>
+                )}
+
                 {/* Canva Corner Resize Dot on Selected Box Annotations */}
                 {isSelected &&
+                  !isMultiSelect &&
                   (ann.type === 'image' ||
                     ann.type === 'signature' ||
                     ann.type === 'highlight' ||
                     ann.type === 'shape' ||
+                    ann.type === 'pen' ||
                     ann.type === 'redact') && (
                     <div
                       onMouseDown={(e) => startResizeAnnotationBox(e, ann)}
@@ -2173,7 +2890,7 @@ export const PdfCanvasViewer: React.FC = () => {
                   )}
 
                 {/* Floating Action Bar for Dragging, Resizing, Editing & Deleting */}
-                {ann.type !== 'comment' && (
+                {ann.type !== 'comment' && !isMultiSelect && (
                   <div
                     className="absolute -top-7 left-0 opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1 bg-[#12141a]/95 backdrop-blur-sm border border-[#2b2e3d] px-2 py-0.5 rounded-lg shadow-xl text-[11px] z-40 select-none whitespace-nowrap"
                     onMouseDown={(e) => e.stopPropagation()}
@@ -2217,6 +2934,40 @@ export const PdfCanvasViewer: React.FC = () => {
                         >
                           <Plus className="w-3 h-3" />
                         </button>
+                        <div className="w-px h-3 bg-slate-700 mx-0.5" />
+                        {(
+                          [
+                            { id: 'left' as const, icon: AlignLeft, title: 'Rata Kiri (Ctrl+L)' },
+                            { id: 'center' as const, icon: AlignCenter, title: 'Rata Tengah (Ctrl+E)' },
+                            { id: 'right' as const, icon: AlignRight, title: 'Rata Kanan (Ctrl+R)' },
+                            { id: 'justify' as const, icon: AlignJustify, title: 'Justify (Ctrl+J)' },
+                          ] as const
+                        ).map((opt) => {
+                          const Icon = opt.icon
+                          const active = (ann.alignment || 'left') === opt.id
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                const patch: Partial<AnnotationItem> = { alignment: opt.id }
+                                if (opt.id !== 'left' && !ann.width) {
+                                  patch.width = Math.min(60, Math.max(25, 94 - ann.x))
+                                }
+                                updateAnnotation(ann.id, patch)
+                              }}
+                              className={`p-0.5 rounded transition-colors ${
+                                active
+                                  ? 'bg-brand-violet text-white'
+                                  : 'text-slate-400 hover:text-white hover:bg-[#202534]'
+                              }`}
+                              title={opt.title}
+                            >
+                              <Icon className="w-3 h-3" />
+                            </button>
+                          )
+                        })}
                       </>
                     )}
 
@@ -2241,6 +2992,18 @@ export const PdfCanvasViewer: React.FC = () => {
                     )}
 
                     <div className="w-px h-3 bg-slate-700 mx-0.5" />
+
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        const newId = duplicateSelectedObject(ann.id)
+                        if (newId) setSelectedAnnId(newId)
+                      }}
+                      className="p-0.5 hover:text-cyan-300 text-slate-400 hover:bg-[#202534] rounded"
+                      title="Duplikat (Ctrl+D)"
+                    >
+                      <Copy className="w-3 h-3" />
+                    </button>
 
                     <button
                       onClick={(e) => {
@@ -2300,6 +3063,25 @@ export const PdfCanvasViewer: React.FC = () => {
           </div>
         )}
 
+        {/* Live Freehand Pen Preview */}
+        {isDrawing && activeTool === 'pen' && penDraftPoints.length > 1 && (
+          <svg
+            className="absolute inset-0 w-full h-full pointer-events-none z-40"
+            viewBox="0 0 100 100"
+            preserveAspectRatio="none"
+          >
+            <polyline
+              fill="none"
+              stroke={color || '#8b5cf6'}
+              strokeWidth={4}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              vectorEffect="non-scaling-stroke"
+              points={penDraftPoints.map((pt) => `${pt.x},${pt.y}`).join(' ')}
+            />
+          </svg>
+        )}
+
         {/* Live Drawing Box Preview for Highlight / Shapes / Redact */}
         {isDrawing && currentBox && (
           <div
@@ -2319,6 +3101,22 @@ export const PdfCanvasViewer: React.FC = () => {
             }}
           />
         )}
+
+        {/* Canva-Style Snap Alignment Guides */}
+        {snapGuides.x.map((gx, idx) => (
+          <div
+            key={`gx-${idx}`}
+            className="absolute inset-y-0 w-[1.5px] bg-pink-500/85 pointer-events-none z-40 shadow-[0_0_6px_rgba(236,72,153,0.7)]"
+            style={{ left: `${gx}%` }}
+          />
+        ))}
+        {snapGuides.y.map((gy, idx) => (
+          <div
+            key={`gy-${idx}`}
+            className="absolute inset-x-0 h-[1.5px] bg-pink-500/85 pointer-events-none z-40 shadow-[0_0_6px_rgba(236,72,153,0.7)]"
+            style={{ top: `${gy}%` }}
+          />
+        ))}
 
         {/* Comment Composer Popover */}
         {commentDraft.visible && (
@@ -2402,7 +3200,14 @@ export const PdfCanvasViewer: React.FC = () => {
             style={{
               left: `${inlineEditor.x}%`,
               top: `${inlineEditor.y}%`,
-              width: 'max-content',
+              width:
+                inlineEditor.alignment === 'justify'
+                  ? `${inlineEditor.width || Math.min(60, Math.max(25, 94 - inlineEditor.x))}%`
+                  : inlineEditor.width
+                    ? `${inlineEditor.width}%`
+                    : inlineEditor.alignment && inlineEditor.alignment !== 'left'
+                      ? `${Math.min(50, Math.max(25, 94 - inlineEditor.x))}%`
+                      : 'max-content',
               minWidth: inlineEditor.width
                 ? `${inlineEditor.width}%`
                 : '140px',
@@ -2480,12 +3285,25 @@ export const PdfCanvasViewer: React.FC = () => {
                           j: 'justify',
                         }
                         const nextAlign = alignMap[e.key.toLowerCase()]
-                        setInlineEditor((prev) => ({ ...prev, alignment: nextAlign }))
+                        const nextWidth =
+                          inlineEditor.width ??
+                          (nextAlign !== 'left' ? Math.min(60, Math.max(25, 94 - inlineEditor.x)) : undefined)
+                        setInlineEditor((prev) => ({
+                          ...prev,
+                          alignment: nextAlign,
+                          width: nextWidth,
+                        }))
                         if (inlineEditor.id) {
                           if (inlineEditor.isOriginalText) {
-                            updateOriginalText(inlineEditor.id, { alignment: nextAlign })
+                            updateOriginalText(inlineEditor.id, {
+                              alignment: nextAlign,
+                              isModified: true,
+                            })
                           } else {
-                            updateAnnotation(inlineEditor.id, { alignment: nextAlign })
+                            updateAnnotation(inlineEditor.id, {
+                              alignment: nextAlign,
+                              ...(nextWidth !== undefined ? { width: nextWidth } : {}),
+                            })
                           }
                         }
                         return
@@ -2514,7 +3332,10 @@ export const PdfCanvasViewer: React.FC = () => {
                         : 1.35,
                       textAlign: inlineEditor.alignment || 'left',
                       textAlignLast: inlineEditor.alignment === 'justify' ? 'left' : undefined,
-                      whiteSpace: inlineEditor.alignment === 'justify' ? 'pre-wrap' : 'pre',
+                      whiteSpace:
+                        inlineEditor.alignment === 'justify' || Boolean(inlineEditor.width)
+                          ? 'pre-wrap'
+                          : 'pre',
                       wordBreak: 'normal',
                       overflowWrap: 'break-word',
                     }}
@@ -2615,6 +3436,62 @@ export const PdfCanvasViewer: React.FC = () => {
               >
                 <Underline className="w-3.5 h-3.5" />
               </button>
+
+              <div className="w-px h-3 bg-slate-700 mx-0.5" />
+              {(
+                [
+                  { id: 'left' as const, icon: AlignLeft, title: 'Rata Kiri (Ctrl+L)' },
+                  { id: 'center' as const, icon: AlignCenter, title: 'Rata Tengah (Ctrl+E)' },
+                  { id: 'right' as const, icon: AlignRight, title: 'Rata Kanan (Ctrl+R)' },
+                  { id: 'justify' as const, icon: AlignJustify, title: 'Rata Kiri-Kanan / Justify (Ctrl+J)' },
+                ] as const
+              ).map((opt) => {
+                const Icon = opt.icon
+                const active = (inlineEditor.alignment || 'left') === opt.id
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-rich-format-control="true"
+                    onMouseDown={(e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      const nextWidth =
+                        inlineEditor.width ??
+                        (opt.id !== 'left' ? Math.min(60, Math.max(25, 94 - inlineEditor.x)) : undefined)
+                      setInlineEditor((prev) => ({
+                        ...prev,
+                        alignment: opt.id,
+                        width: nextWidth,
+                      }))
+                      if (inlineEditor.id) {
+                        if (inlineEditor.isOriginalText) {
+                          updateOriginalText(inlineEditor.id, {
+                            alignment: opt.id,
+                            isModified: true,
+                          })
+                        } else {
+                          updateAnnotation(inlineEditor.id, {
+                            alignment: opt.id,
+                            ...(nextWidth !== undefined ? { width: nextWidth } : {}),
+                          })
+                        }
+                      }
+                    }}
+                    className={`p-1 rounded transition-colors ${
+                      active
+                        ? 'bg-brand-violet text-white'
+                        : 'text-slate-300 hover:text-white hover:bg-[#202432]'
+                    }`}
+                    title={opt.title}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                  </button>
+                )
+              })}
 
               {!inlineEditor.isOriginalText && (
                 <>

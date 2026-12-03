@@ -5,7 +5,7 @@ import { PdfCompressor, CompressResult } from '@/core/pdf/pdf-compressor'
 import { getFileAdapter } from '@/adapters'
 
 export const CompressDialog: React.FC = () => {
-  const { currentDoc, activeModal, setActiveModal } = usePdfStore()
+  const { currentDoc, activeModal, setActiveModal, showError, showToast } = usePdfStore()
 
   const [level, setLevel] = useState<'low' | 'medium' | 'high'>('medium')
   const [isProcessing, setIsProcessing] = useState(false)
@@ -20,7 +20,7 @@ export const CompressDialog: React.FC = () => {
       setResult(res)
     } catch (e) {
       console.error(e)
-      alert('Failed to compress PDF.')
+      showError('Gagal mengompresi dokumen PDF.')
     } finally {
       setIsProcessing(false)
     }
@@ -32,6 +32,7 @@ export const CompressDialog: React.FC = () => {
     const base = currentDoc.name.replace(/\.[^/.]+$/, '')
     const fileName = `${base}_compressed_${level}.pdf`
     await adapter.saveFile(result.compressedData, fileName)
+    showToast('PDF terkompresi berhasil disimpan')
     setActiveModal(null)
   }
 

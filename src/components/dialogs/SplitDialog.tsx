@@ -16,7 +16,15 @@ import { getFileAdapter } from '@/adapters'
 import JSZip from 'jszip'
 
 export const SplitDialog: React.FC = () => {
-  const { currentDoc, pages, activeModal, setActiveModal, loadDocumentFromData } = usePdfStore()
+  const {
+    currentDoc,
+    pages,
+    activeModal,
+    setActiveModal,
+    loadDocumentFromData,
+    showError,
+    showToast,
+  } = usePdfStore()
 
   const [activeTab, setActiveTab] = useState<'select' | 'all'>('select')
   const [selectedPages, setSelectedPages] = useState<number[]>([])
@@ -88,7 +96,7 @@ export const SplitDialog: React.FC = () => {
   // 1. EXTRACT SELECTED PAGES (Custom Range)
   const handleExtractSelected = async (openInEditor = false) => {
     if (selectedPages.length === 0) {
-      alert('Pilih minimal 1 halaman untuk diekstrak.')
+      showError('Pilih minimal 1 halaman untuk diekstrak.')
       return
     }
 
@@ -103,15 +111,17 @@ export const SplitDialog: React.FC = () => {
 
       if (openInEditor) {
         await loadDocumentFromData(extractedBytes, fileName)
+        showToast('Halaman hasil split dibuka di editor')
         setActiveModal(null)
       } else {
         const adapter = getFileAdapter()
         await adapter.saveFile(extractedBytes, fileName)
+        showToast(`Berhasil menyimpan ${fileName}`)
         setActiveModal(null)
       }
     } catch (e) {
       console.error(e)
-      alert('Gagal mengekstrak halaman.')
+      showError('Gagal mengekstrak halaman PDF.')
     } finally {
       setIsProcessing(false)
       setProgressMsg('')
@@ -133,7 +143,7 @@ export const SplitDialog: React.FC = () => {
         zip.file(`${baseName}_page_${pageNum}.pdf`, singlePageBytes)
       }
 
-      setProgressMsg('Mengompresi ke file arsip ZIP/RAR...')
+      setProgressMsg('Mengompresi ke file arsip ZIP...')
       const zipBytes = await zip.generateAsync({
         type: 'uint8array',
         compression: 'DEFLATE',
@@ -143,10 +153,11 @@ export const SplitDialog: React.FC = () => {
       const adapter = getFileAdapter()
       const zipFileName = `${baseName}_split_pages.zip`
       await adapter.saveFile(zipBytes, zipFileName)
+      showToast(`Berhasil menyimpan ${zipFileName}`)
       setActiveModal(null)
     } catch (e) {
       console.error(e)
-      alert('Gagal memproses Split Semua Halaman.')
+      showError('Gagal memproses Split Semua Halaman.')
     } finally {
       setIsProcessing(false)
       setProgressMsg('')

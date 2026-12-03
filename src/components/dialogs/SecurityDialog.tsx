@@ -3,7 +3,7 @@ import { X, ShieldCheck, Lock, Unlock, Eye, EyeOff, ShieldAlert, Check } from 'l
 import { usePdfStore } from '@/stores/usePdfStore'
 
 export const SecurityDialog: React.FC = () => {
-  const { activeModal, setActiveModal, setActiveTool } = usePdfStore()
+  const { activeModal, setActiveModal, setActiveTool, showToast } = usePdfStore()
 
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -11,21 +11,24 @@ export const SecurityDialog: React.FC = () => {
   const [allowPrinting, setAllowPrinting] = useState(true)
   const [allowCopying, setAllowCopying] = useState(false)
   const [isSuccess, setIsSuccess] = useState(false)
+  const [validationError, setValidationError] = useState<string | null>(null)
 
   if (activeModal !== 'security') return null
 
   const handleApplySecurity = () => {
+    setValidationError(null)
     if (password && password !== confirmPassword) {
-      alert('Password dan konfirmasi password tidak cocok!')
+      setValidationError('Password dan konfirmasi password tidak cocok.')
       return
     }
 
     // In local-first offline environment, simulate encryption policy setup
     setIsSuccess(true)
+    showToast('Kebijakan keamanan dokumen diterapkan')
     setTimeout(() => {
       setIsSuccess(false)
       setActiveModal(null)
-    }, 1200)
+    }, 900)
   }
 
   const handleSwitchToRedaction = () => {
@@ -91,11 +94,20 @@ export const SecurityDialog: React.FC = () => {
                   <input
                     type="password"
                     value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    onChange={(e) => {
+                      setConfirmPassword(e.target.value)
+                      setValidationError(null)
+                    }}
                     placeholder="Confirm password..."
                     className="w-full px-3 py-2 bg-[#171a25] border border-[#2a2d3e] rounded-lg text-white text-xs focus:outline-none focus:border-emerald-500"
                   />
                 </div>
+              )}
+
+              {validationError && (
+                <p className="text-xs text-rose-400 bg-rose-950/40 border border-rose-700/40 rounded-lg px-3 py-2">
+                  {validationError}
+                </p>
               )}
             </div>
           </div>

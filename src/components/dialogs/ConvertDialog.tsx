@@ -29,7 +29,8 @@ interface SelectedFileState {
 }
 
 export const ConvertDialog: React.FC = () => {
-  const { currentDoc, activeModal, setActiveModal, loadDocumentFromData } = usePdfStore()
+  const { currentDoc, activeModal, setActiveModal, loadDocumentFromData, showError, showToast } =
+    usePdfStore()
 
   const [activeTab, setActiveTab] = useState<MainTab>('from-pdf')
 
@@ -50,6 +51,7 @@ export const ConvertDialog: React.FC = () => {
   const [isProcessing, setIsProcessing] = useState(false)
   const [statusMessage, setStatusMessage] = useState('')
   const [successInfo, setSuccessInfo] = useState<string | null>(null)
+  const [errorInfo, setErrorInfo] = useState<string | null>(null)
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
@@ -58,6 +60,7 @@ export const ConvertDialog: React.FC = () => {
   const resetMessages = () => {
     setStatusMessage('')
     setSuccessInfo(null)
+    setErrorInfo(null)
   }
 
   // --- Handlers: Dari PDF (PDF to Other Formats) ---
@@ -77,7 +80,7 @@ export const ConvertDialog: React.FC = () => {
     const targetData = customPdfFile ? customPdfFile.data : currentDoc?.data
     const docName = customPdfFile ? customPdfFile.name : currentDoc?.name || 'document.pdf'
     if (!targetData) {
-      alert('Silakan pilih dokumen PDF terlebih dahulu.')
+      setErrorInfo('Silakan pilih dokumen PDF terlebih dahulu.')
       return
     }
 
@@ -93,22 +96,27 @@ export const ConvertDialog: React.FC = () => {
         const fileName = `${baseName}.docx`
         await adapter.downloadFile(docxBytes, fileName)
         setSuccessInfo(`Berhasil mengonversi ke Word: ${fileName}`)
+        showToast(`Konversi ke ${fileName} berhasil`)
       } else if (fromPdfTarget === 'excel') {
         setStatusMessage('Mengekstrak baris & kolom tabel ke Microsoft Excel...')
         const xlsxBytes = await PdfConverter.pdfToExcel(targetData)
         const fileName = `${baseName}.xlsx`
         await adapter.downloadFile(xlsxBytes, fileName)
         setSuccessInfo(`Berhasil mengonversi ke Excel: ${fileName}`)
+        showToast(`Konversi ke ${fileName} berhasil`)
       } else if (fromPdfTarget === 'jpg' || fromPdfTarget === 'png') {
         setStatusMessage(`Merender halaman ke gambar ${fromPdfTarget.toUpperCase()}...`)
         const zipBytes = await PdfConverter.pdfToImagesZip(targetData, fromPdfTarget)
         const fileName = `${baseName}_${fromPdfTarget}_images.zip`
         await adapter.downloadFile(zipBytes, fileName)
         setSuccessInfo(`Berhasil mengarsipkan gambar halaman ke ${fileName}`)
+        showToast(`Konversi ke ${fileName} berhasil`)
       }
     } catch (err: any) {
       console.error(err)
-      alert(`Gagal melakukan konversi: ${err.message || 'Terjadi kesalahan sistem'}`)
+      const msg = `Gagal melakukan konversi: ${err.message || 'Terjadi kesalahan sistem'}`
+      setErrorInfo(msg)
+      showError(msg)
     } finally {
       setIsProcessing(false)
       setStatusMessage('')
@@ -177,14 +185,18 @@ export const ConvertDialog: React.FC = () => {
 
       if (openInEditor) {
         await loadDocumentFromData(pdfBytes, outputName)
+        showToast(`Membuka ${outputName} di editor`)
         setActiveModal(null)
       } else {
         await adapter.downloadFile(pdfBytes, outputName)
         setSuccessInfo(`Berhasil membuat dokumen PDF: ${outputName}`)
+        showToast(`Konversi ke ${outputName} berhasil`)
       }
     } catch (err: any) {
       console.error(err)
-      alert(`Gagal konversi ke PDF: ${err.message || 'Terjadi kesalahan'}`)
+      const msg = `Gagal konversi ke PDF: ${err.message || 'Terjadi kesalahan'}`
+      setErrorInfo(msg)
+      showError(msg)
     } finally {
       setIsProcessing(false)
       setStatusMessage('')
@@ -206,7 +218,7 @@ export const ConvertDialog: React.FC = () => {
 
   const handleConvertExcelToImages = async () => {
     if (!excelImageFile) {
-      alert('Silakan pilih file spreadsheet Excel terlebih dahulu.')
+      setErrorInfo('Silakan pilih file spreadsheet Excel terlebih dahulu.')
       return
     }
 
@@ -221,9 +233,12 @@ export const ConvertDialog: React.FC = () => {
       const fileName = `${baseName}_sheets_${excelImgFormat}.zip`
       await adapter.downloadFile(zipBytes, fileName)
       setSuccessInfo(`Berhasil mengekspor lembar spreadsheet ke ${fileName}`)
+      showToast(`Ekspor ${fileName} berhasil`)
     } catch (err: any) {
       console.error(err)
-      alert(`Gagal konversi Excel ke Gambar: ${err.message || 'Terjadi kesalahan'}`)
+      const msg = `Gagal konversi Excel ke Gambar: ${err.message || 'Terjadi kesalahan'}`
+      setErrorInfo(msg)
+      showError(msg)
     } finally {
       setIsProcessing(false)
       setStatusMessage('')
@@ -704,6 +719,12 @@ export const ConvertDialog: React.FC = () => {
             <div className="p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-xl flex items-center gap-2.5 text-xs text-emerald-400">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
               <span>{successInfo}</span>
+            </div>
+          )}
+
+          {errorInfo && (
+            <div className="p-3 bg-rose-950/50 border border-rose-700/50 rounded-xl flex items-center gap-2.5 text-xs text-rose-200">
+              <span>{errorInfo}</span>
             </div>
           )}
         </div>

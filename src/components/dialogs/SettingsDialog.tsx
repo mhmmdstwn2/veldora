@@ -10,7 +10,7 @@ interface UpdaterState {
 }
 
 export const SettingsDialog: React.FC = () => {
-  const { activeModal, setActiveModal } = usePdfStore()
+  const { activeModal, setActiveModal, showToast, loadRecentFiles } = usePdfStore()
   const [appVersion, setAppVersion] = useState('1.0.0')
   const [updater, setUpdater] = useState<UpdaterState>({ status: 'idle' })
 
@@ -82,7 +82,8 @@ export const SettingsDialog: React.FC = () => {
             <button
               onClick={() => {
                 localStorage.removeItem('veldora_recent_files')
-                alert('Recent file history cleared.')
+                loadRecentFiles()
+                showToast('Riwayat file terbaru dibersihkan')
               }}
               className="mt-2 px-3 py-1.5 rounded-lg bg-[#242838] hover:bg-[#30354a] text-slate-200 transition-colors"
             >

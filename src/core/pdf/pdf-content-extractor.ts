@@ -295,7 +295,8 @@ export class PdfContentExtractor {
   static async extractPageTextElements(
     pdfDoc: pdfjsLib.PDFDocumentProxy,
     pageNumber: number,
-    pdfBytes?: Uint8Array | null
+    pdfBytes?: Uint8Array | null,
+    extraRotation = 0
   ): Promise<PdfTextElement[]> {
     try {
       const page = await pdfDoc.getPage(pageNumber)
@@ -304,7 +305,8 @@ export class PdfContentExtractor {
         page.getOperatorList(),
         extractNativePageFonts(pdfBytes, pageNumber),
       ])
-      const viewport = page.getViewport({ scale: 1.0 })
+      const viewportRotation = (((page.rotate + extraRotation) % 360) + 360) % 360
+      const viewport = page.getViewport({ scale: 1.0, rotation: viewportRotation })
 
       // Ensure PDF.js has resolved all font objects in commonObjs before reading metadata
       const uniqueFontNames = Array.from(
@@ -815,12 +817,14 @@ export class PdfContentExtractor {
    */
   static async extractPageImages(
     pdfDoc: pdfjsLib.PDFDocumentProxy,
-    pageNumber: number
+    pageNumber: number,
+    extraRotation = 0
   ): Promise<PdfImageElement[]> {
     try {
       const page = await pdfDoc.getPage(pageNumber)
       const opList = await page.getOperatorList()
-      const viewport = page.getViewport({ scale: 1.0 })
+      const viewportRotation = (((page.rotate + extraRotation) % 360) + 360) % 360
+      const viewport = page.getViewport({ scale: 1.0, rotation: viewportRotation })
 
       const images: PdfImageElement[] = []
       const fnArray = opList.fnArray

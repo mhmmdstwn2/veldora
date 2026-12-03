@@ -22,6 +22,7 @@ import {
   Underline,
   MessageSquare,
   CheckCircle2,
+  Layers,
 } from 'lucide-react'
 import { usePdfStore } from '@/stores/usePdfStore'
 import { PdfTextElement, PdfImageElement, AnnotationItem } from '@/types'
@@ -39,10 +40,18 @@ export const PropertiesPanel: React.FC = () => {
     isPropertiesOpen,
     setPropertiesOpen,
     selectedObject,
-    setSelectedObject,
+    selectedIds,
+    clearSelection,
+    deleteSelectedObjects,
+    duplicateSelectedObject,
+    applyBulkAlignment,
+    applyBulkTextFormat,
+    applyBulkColor,
     currentPage,
     pages,
+    originalTexts,
     originalImages,
+    annotations,
     updateOriginalText,
     deleteOriginalText,
     updateOriginalImage,
@@ -112,34 +121,55 @@ export const PropertiesPanel: React.FC = () => {
     e.target.value = ''
   }
 
+  const isMultiSelect = selectedIds.length > 1
+  const selectedTextCount = isMultiSelect
+    ? selectedIds.filter(
+        (id) =>
+          originalTexts.some((t) => t.id === id && !t.isDeleted) ||
+          annotations.some((a) => a.id === id && a.type === 'text')
+      ).length
+    : 0
+  const selectedImageCount = isMultiSelect
+    ? selectedIds.filter(
+        (id) =>
+          originalImages.some((im) => im.id === id && !im.isDeleted) ||
+          annotations.some((a) => a.id === id && (a.type === 'image' || a.type === 'signature'))
+      ).length
+    : 0
+  const selectedOtherCount = isMultiSelect
+    ? Math.max(0, selectedIds.length - selectedTextCount - selectedImageCount)
+    : 0
+
   return (
     <aside className="absolute right-0 top-0 bottom-0 w-72 bg-[#12141c]/95 backdrop-blur-md border-l border-[#222532] flex flex-col h-full text-slate-200 select-none z-30 shadow-2xl">
       {/* Panel Header */}
       <div className="p-3.5 border-b border-[#202330] flex items-center justify-between">
         <div className="flex items-center gap-2">
-          {selectedObject?.type === 'text' && <Type className="w-4 h-4 text-brand-violet" />}
-          {selectedObject?.type === 'image' && <ImageIcon className="w-4 h-4 text-cyan-400" />}
-          {selectedObject?.type === 'annotation' && selectedObject.data?.type === 'comment' && (
+          {isMultiSelect && <Layers className="w-4 h-4 text-brand-violet" />}
+          {!isMultiSelect && selectedObject?.type === 'text' && <Type className="w-4 h-4 text-brand-violet" />}
+          {!isMultiSelect && selectedObject?.type === 'image' && <ImageIcon className="w-4 h-4 text-cyan-400" />}
+          {!isMultiSelect && selectedObject?.type === 'annotation' && selectedObject.data?.type === 'comment' && (
             <MessageSquare className="w-4 h-4 text-amber-400" />
           )}
-          {selectedObject?.type === 'annotation' && selectedObject.data?.type !== 'comment' && (
+          {!isMultiSelect && selectedObject?.type === 'annotation' && selectedObject.data?.type !== 'comment' && (
             <Square className="w-4 h-4 text-yellow-400" />
           )}
-          {!selectedObject && <FileText className="w-4 h-4 text-blue-400" />}
+          {!isMultiSelect && !selectedObject && <FileText className="w-4 h-4 text-blue-400" />}
 
           <h3 className="font-semibold text-xs tracking-wider uppercase text-white">
-            {selectedObject?.type === 'text' && 'Edit Text'}
-            {selectedObject?.type === 'image' && 'Edit Image'}
-            {selectedObject?.type === 'annotation' && selectedObject.data?.type === 'comment' && 'Comment Note'}
-            {selectedObject?.type === 'annotation' && selectedObject.data?.type !== 'comment' && 'Edit Annotation'}
-            {!selectedObject && 'Page Properties'}
+            {isMultiSelect && `Multi-Seleksi (${selectedIds.length} Box)`}
+            {!isMultiSelect && selectedObject?.type === 'text' && 'Edit Text'}
+            {!isMultiSelect && selectedObject?.type === 'image' && 'Edit Image'}
+            {!isMultiSelect && selectedObject?.type === 'annotation' && selectedObject.data?.type === 'comment' && 'Comment Note'}
+            {!isMultiSelect && selectedObject?.type === 'annotation' && selectedObject.data?.type !== 'comment' && 'Edit Annotation'}
+            {!isMultiSelect && !selectedObject && 'Page Properties'}
           </h3>
         </div>
 
         <button
           onClick={() => {
             setPropertiesOpen(false)
-            setSelectedObject(null)
+            clearSelection()
           }}
           className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-[#1e212d] transition-colors"
         >
@@ -149,8 +179,135 @@ export const PropertiesPanel: React.FC = () => {
 
       {/* Content Body */}
       <div className="flex-1 overflow-y-auto p-4 space-y-5 text-xs">
+        {/* 0. MULTI-SELECTION PANEL */}
+        {isMultiSelect && (
+          <div className="space-y-4">
+            <div className="bg-[#181b26] p-3.5 rounded-xl border border-brand-violet/40 space-y-1.5">
+              <p className="font-semibold text-white">
+                {selectedIds.length} Box Terpilih
+              </p>
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                {[
+                  selectedTextCount > 0 ? `${selectedTextCount} teks` : null,
+                  selectedImageCount > 0 ? `${selectedImageCount} gambar` : null,
+                  selectedOtherCount > 0 ? `${selectedOtherCount} anotasi` : null,
+                ]
+                  .filter(Boolean)
+                  .join(' • ')}
+              </p>
+              <p className="text-[10px] text-slate-500 pt-0.5">
+                Geser salah satu box untuk memindahkan semua. Ctrl+Klik untuk tambah/kurangi pilihan.
+              </p>
+            </div>
+
+            {selectedTextCount > 0 && (
+              <>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-400 mb-1.5">
+                    Format Semua Teks Terpilih
+                  </label>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => applyBulkTextFormat(selectedIds, 'bold')}
+                      className="py-1.5 rounded-lg border border-[#272b3c] bg-[#181b26] hover:bg-[#222738] text-slate-200 flex items-center justify-center gap-1"
+                      title="Bold semua teks (Ctrl+B)"
+                    >
+                      <Bold className="w-3.5 h-3.5" />
+                      <span>Bold</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyBulkTextFormat(selectedIds, 'italic')}
+                      className="py-1.5 rounded-lg border border-[#272b3c] bg-[#181b26] hover:bg-[#222738] text-slate-200 flex items-center justify-center gap-1"
+                      title="Italic semua teks (Ctrl+I)"
+                    >
+                      <Italic className="w-3.5 h-3.5" />
+                      <span>Italic</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyBulkTextFormat(selectedIds, 'underline')}
+                      className="py-1.5 rounded-lg border border-[#272b3c] bg-[#181b26] hover:bg-[#222738] text-slate-200 flex items-center justify-center gap-1"
+                      title="Underline semua teks (Ctrl+U)"
+                    >
+                      <Underline className="w-3.5 h-3.5" />
+                      <span>Garis</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-400 mb-1.5">
+                    Perataan Semua Teks Terpilih
+                  </label>
+                  <div className="grid grid-cols-4 gap-1 bg-[#181b26] p-1 rounded-lg border border-[#272b3c]">
+                    {(
+                      [
+                        { id: 'left' as const, icon: AlignLeft, title: 'Rata Kiri (Ctrl+L)' },
+                        { id: 'center' as const, icon: AlignCenter, title: 'Rata Tengah (Ctrl+E)' },
+                        { id: 'right' as const, icon: AlignRight, title: 'Rata Kanan (Ctrl+R)' },
+                        { id: 'justify' as const, icon: AlignJustify, title: 'Justify (Ctrl+J)' },
+                      ] as const
+                    ).map((opt) => {
+                      const Icon = opt.icon
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => applyBulkAlignment(selectedIds, opt.id)}
+                          title={opt.title}
+                          className="py-1.5 flex items-center justify-center rounded text-slate-300 hover:text-white hover:bg-[#232736] transition-colors"
+                        >
+                          <Icon className="w-3.5 h-3.5" />
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              </>
+            )}
+
+            {(selectedTextCount > 0 || selectedOtherCount > 0) && (
+              <ColorPickerControl
+                label="Warna Semua Elemen"
+                value="#8b5cf6"
+                onChange={(newCol) => applyBulkColor(selectedIds, newCol)}
+              />
+            )}
+
+            <div className="space-y-2 pt-2 border-t border-[#222534]">
+              <button
+                type="button"
+                onClick={() => duplicateSelectedObject(selectedIds)}
+                className="w-full py-2 bg-[#181b26] hover:bg-[#222738] text-slate-200 border border-[#2b3044] rounded-xl flex items-center justify-center gap-1.5 font-medium transition-colors"
+              >
+                <Copy className="w-3.5 h-3.5 text-cyan-400" />
+                Duplikat Semua (Ctrl+D)
+              </button>
+
+              <button
+                type="button"
+                onClick={() => deleteSelectedObjects(selectedIds)}
+                className="w-full py-2 bg-rose-950/40 hover:bg-rose-900/60 text-rose-300 border border-rose-800/40 rounded-xl flex items-center justify-center gap-1.5 font-medium transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Hapus Semua ({selectedIds.length} Box)
+              </button>
+
+              <button
+                type="button"
+                onClick={() => clearSelection()}
+                className="w-full py-1.5 text-slate-400 hover:text-white hover:bg-[#1a1d2a] rounded-xl text-[11px] font-medium transition-colors"
+              >
+                Batal Pilih (Esc)
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* 1. TEXT PROPERTIES */}
-        {selectedObject?.type === 'text' && (
+        {!isMultiSelect && selectedObject?.type === 'text' && (
           <div className="space-y-4">
             {(() => {
               const textObj = selectedObject.data as PdfTextElement | AnnotationItem
@@ -172,6 +329,29 @@ export const PropertiesPanel: React.FC = () => {
                           updateOriginalText(textObj.id, { text: newText })
                         } else {
                           updateAnnotation(textObj.id, { text: newText })
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if ((e.ctrlKey || e.metaKey) && ['l', 'e', 'r', 'j'].includes(e.key.toLowerCase())) {
+                          e.preventDefault()
+                          e.stopPropagation()
+                          const alignMap: Record<string, 'left' | 'center' | 'right' | 'justify'> = {
+                            l: 'left',
+                            e: 'center',
+                            r: 'right',
+                            j: 'justify',
+                          }
+                          const nextAlign = alignMap[e.key.toLowerCase()]
+                          if (isOrig) {
+                            updateOriginalText(textObj.id, { alignment: nextAlign, isModified: true })
+                          } else {
+                            const annItem = textObj as AnnotationItem
+                            const patch: Partial<AnnotationItem> = { alignment: nextAlign }
+                            if (nextAlign !== 'left' && !annItem.width) {
+                              patch.width = Math.min(60, Math.max(25, 94 - (annItem.x || 0)))
+                            }
+                            updateAnnotation(textObj.id, patch)
+                          }
                         }
                       }}
                       className="w-full bg-[#181b26] border border-[#272b3c] rounded-xl p-2.5 text-white font-sans focus:outline-none focus:border-brand-violet resize-none leading-relaxed"
@@ -470,9 +650,14 @@ export const PropertiesPanel: React.FC = () => {
                                 )
                               }
                               if (isOrig) {
-                                updateOriginalText(textObj.id, { alignment: opt.id })
+                                updateOriginalText(textObj.id, { alignment: opt.id, isModified: true })
                               } else {
-                                updateAnnotation(textObj.id, { alignment: opt.id })
+                                const annItem = textObj as AnnotationItem
+                                const patch: Partial<AnnotationItem> = { alignment: opt.id }
+                                if (opt.id !== 'left' && !annItem.width) {
+                                  patch.width = Math.min(60, Math.max(25, 94 - (annItem.x || 0)))
+                                }
+                                updateAnnotation(textObj.id, patch)
                               }
                             }}
                             title={opt.title}
@@ -515,7 +700,7 @@ export const PropertiesPanel: React.FC = () => {
         )}
 
         {/* 2. IMAGE PROPERTIES */}
-        {selectedObject?.type === 'image' && (
+        {!isMultiSelect && selectedObject?.type === 'image' && (
           <div className="space-y-4">
             {(() => {
               const imgObj = selectedObject.data as PdfImageElement | AnnotationItem
@@ -620,7 +805,7 @@ export const PropertiesPanel: React.FC = () => {
         )}
 
         {/* 3. ANNOTATION / COMMENT PROPERTIES */}
-        {selectedObject?.type === 'annotation' && (
+        {!isMultiSelect && selectedObject?.type === 'annotation' && (
           <div className="space-y-4">
             {(() => {
               const ann = selectedObject.data as AnnotationItem
@@ -686,7 +871,9 @@ export const PropertiesPanel: React.FC = () => {
               return (
                 <>
                   <div className="bg-[#181b26] p-3 rounded-xl border border-[#272b3c]">
-                    <p className="font-semibold text-white capitalize">{ann.type}</p>
+                    <p className="font-semibold text-white capitalize">
+                      {ann.type === 'pen' ? 'Coretan Bebas (Pen)' : ann.type}
+                    </p>
                     <p className="text-[11px] text-slate-400 mt-0.5">
                       Posisi: {ann.x.toFixed(1)}%, {ann.y.toFixed(1)}%
                     </p>
@@ -697,6 +884,26 @@ export const PropertiesPanel: React.FC = () => {
                     value={ann.color || '#8b5cf6'}
                     onChange={(newCol) => updateAnnotation(ann.id, { color: newCol })}
                   />
+
+                  {(ann.type === 'pen' || ann.type === 'shape') && (
+                    <div>
+                      <div className="flex items-center justify-between text-[11px] mb-1">
+                        <span className="font-medium text-slate-400">Ketebalan Garis</span>
+                        <span className="font-mono text-slate-300">{ann.strokeWidth || 2}px</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={1}
+                        max={12}
+                        step={1}
+                        value={ann.strokeWidth || 2}
+                        onChange={(e) =>
+                          updateAnnotation(ann.id, { strokeWidth: Number(e.target.value) })
+                        }
+                        className="w-full accent-brand-violet cursor-pointer"
+                      />
+                    </div>
+                  )}
 
                   <div className="pt-2 border-t border-[#222534]">
                     <button
@@ -714,7 +921,7 @@ export const PropertiesPanel: React.FC = () => {
         )}
 
         {/* 4. DEFAULT: PAGE PROPERTIES */}
-        {!selectedObject && (
+        {!isMultiSelect && !selectedObject && (
           <div className="space-y-4">
             <div className="bg-[#181b26] p-3.5 rounded-xl border border-[#272b3c] space-y-1">
               <p className="font-semibold text-white">Page {currentPage} of {pages.length}</p>

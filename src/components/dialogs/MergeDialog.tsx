@@ -28,7 +28,14 @@ interface MergedPagePreview {
 }
 
 export const MergeDialog: React.FC = () => {
-  const { currentDoc, activeModal, setActiveModal, loadDocumentFromData } = usePdfStore()
+  const {
+    currentDoc,
+    activeModal,
+    setActiveModal,
+    loadDocumentFromData,
+    showError,
+    showToast,
+  } = usePdfStore()
 
   const [mode, setMode] = useState<'list' | 'preview'>('list')
   const [fileList, setFileList] = useState<MergeFileItem[]>([])
@@ -111,7 +118,7 @@ export const MergeDialog: React.FC = () => {
   // GENERATE MERGED PREVIEW
   const handleGeneratePreview = async () => {
     if (fileList.length < 2) {
-      alert('Pilih minimal 2 file PDF untuk digabungkan.')
+      showError('Pilih minimal 2 file PDF untuk digabungkan.')
       return
     }
 
@@ -174,7 +181,7 @@ export const MergeDialog: React.FC = () => {
       }, 50)
     } catch (e) {
       console.error(e)
-      alert('Gagal menggabungkan file PDF. Pastikan file valid dan tidak terkunci password.')
+      showError('Gagal menggabungkan file PDF. Pastikan file valid dan tidak terkunci password.')
     } finally {
       setIsProcessing(false)
       setStatusMsg('')
@@ -192,15 +199,17 @@ export const MergeDialog: React.FC = () => {
 
       if (openInEditor) {
         await loadDocumentFromData(mergedPdfBytes, mergedName)
+        showToast('Dokumen gabungan dibuka di editor')
         setActiveModal(null)
       } else {
         const adapter = getFileAdapter()
         await adapter.saveFile(mergedPdfBytes, mergedName)
+        showToast('Dokumen gabungan berhasil disimpan')
         setActiveModal(null)
       }
     } catch (e) {
       console.error(e)
-      alert('Gagal menyimpan dokumen gabungan.')
+      showError('Gagal menyimpan dokumen gabungan.')
     } finally {
       setIsProcessing(false)
       setStatusMsg('')

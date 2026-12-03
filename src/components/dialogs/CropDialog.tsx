@@ -10,6 +10,8 @@ export const CropDialog: React.FC = () => {
     currentPage,
     pages,
     cropCurrentPage,
+    showError,
+    showToast,
   } = usePdfStore()
 
   const [top, setTop] = useState<number>(5)
@@ -31,10 +33,11 @@ export const CropDialog: React.FC = () => {
         right,
       }
       await cropCurrentPage(options)
+      showToast(`Halaman ${currentPage} berhasil di-crop`)
       setActiveModal(null)
     } catch (e) {
       console.error('Failed to crop page:', e)
-      alert('Gagal memotong halaman PDF')
+      showError('Gagal memotong halaman PDF.')
     } finally {
       setIsApplying(false)
     }

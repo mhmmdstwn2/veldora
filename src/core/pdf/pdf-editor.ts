@@ -508,15 +508,105 @@ export class PdfEditor {
       originalImages?: PdfImageElement[]
       watermark?: WatermarkOptions
       pageNumbers?: PageNumberOptions
+      pageRotations?: Record<number, number>
     }
   ): Promise<Uint8Array> {
     const srcDoc = await PDFDocument.load(sourceBuffer, {
       ignoreEncryption: true,
       updateMetadata: false,
     })
+
+    // Suppress literal original texts in source content streams before copying/baking rotated pages
+    if (options.originalTexts && options.originalTexts.length > 0) {
+      const preGroups = new Map<number, PdfTextElement[]>()
+      for (const item of options.originalTexts) {
+        if (!item.isModified && !item.isDeleted) continue
+        const pageIdx = item.pageNumber - 1
+        if (pageIdx < 0 || pageIdx >= srcDoc.getPageCount()) continue
+        const list = preGroups.get(pageIdx) || []
+        list.push(item)
+        preGroups.set(pageIdx, list)
+      }
+      for (const [pageIdx, items] of preGroups.entries()) {
+        try {
+          this.suppressTextElementsFromPageStreams(srcDoc, pageIdx, items)
+        } catch (e) {
+          console.warn('Stream suppression skipped:', e)
+        }
+      }
+    }
+
     const doc = await PDFDocument.create()
-    const copiedPages = await doc.copyPages(srcDoc, srcDoc.getPageIndices())
-    copiedPages.forEach((page) => doc.addPage(page))
+    const bakedRotatedPages = new Set<number>()
+    const pageCount = srcDoc.getPageCount()
+
+    for (let i = 0; i < pageCount; i++) {
+      const pageNum = i + 1
+      const deltaRot = (((options.pageRotations?.[pageNum] ?? 0) % 360) + 360) % 360
+
+      if (deltaRot === 0) {
+        const [copied] = await doc.copyPages(srcDoc, [i])
+        doc.addPage(copied)
+        continue
+      }
+
+      const srcPage = srcDoc.getPage(i)
+      const origRot = ((srcPage.getRotation().angle % 360) + 360) % 360
+      const totalRot = (origRot + deltaRot) % 360
+
+      const hasPageEdits =
+        Boolean(options.watermark?.text) ||
+        Boolean(options.pageNumbers) ||
+        (options.annotations || []).some((a) => a.pageNumber === pageNum) ||
+        (options.originalTexts || []).some((t) => t.pageNumber === pageNum && (t.isModified || t.isDeleted)) ||
+        (options.originalImages || []).some((im) => im.pageNumber === pageNum && (im.isModified || im.isDeleted || im.replacementDataUrl))
+
+      if (!hasPageEdits) {
+        const [copied] = await doc.copyPages(srcDoc, [i])
+        copied.setRotation(degrees(totalRot))
+        doc.addPage(copied)
+        continue
+      }
+
+      // Bake rotated page into an unrotated canvas matching visual screen dimensions
+      // so all overlays, watermarks, and page numbers map 1:1 with WYSIWYG coordinates.
+      const { width: mw, height: mh } = srcPage.getSize()
+      const swap = totalRot === 90 || totalRot === 270
+      const viewW = swap ? mh : mw
+      const viewH = swap ? mw : mh
+
+      if (!srcPage.node.Contents()) {
+        const blank = doc.addPage([viewW, viewH])
+        blank.setRotation(degrees(0))
+        bakedRotatedPages.add(i)
+        continue
+      }
+
+      try {
+        const embedded = await doc.embedPage(srcPage)
+        const ew = embedded.width
+        const eh = embedded.height
+        const targetW = swap ? eh : ew
+        const targetH = swap ? ew : eh
+        const bakedPage = doc.addPage([targetW, targetH])
+        bakedPage.setRotation(degrees(0))
+
+        if (totalRot === 90) {
+          bakedPage.drawPage(embedded, { x: 0, y: ew, rotate: degrees(-90) })
+        } else if (totalRot === 180) {
+          bakedPage.drawPage(embedded, { x: ew, y: eh, rotate: degrees(180) })
+        } else if (totalRot === 270) {
+          bakedPage.drawPage(embedded, { x: eh, y: 0, rotate: degrees(90) })
+        } else {
+          bakedPage.drawPage(embedded, { x: 0, y: 0 })
+        }
+        bakedRotatedPages.add(i)
+      } catch {
+        const [copied] = await doc.copyPages(srcDoc, [i])
+        copied.setRotation(degrees(totalRot))
+        doc.addPage(copied)
+      }
+    }
     const font = await doc.embedFont(StandardFonts.Helvetica)
     const boldFont = await doc.embedFont(StandardFonts.HelveticaBold)
     const obliqueFont = await doc.embedFont(StandardFonts.HelveticaOblique)
@@ -760,9 +850,57 @@ export class PdfEditor {
         boxWidth?: number
       }
     ) => {
-      const lines = splitRunsByLine(runs)
       const align = opts.alignment || 'left'
       const boxW = opts.boxWidth || 0
+
+      let lines = splitRunsByLine(runs)
+      if (align === 'justify' && boxW > 0) {
+        const tokens: Array<{ run: TextRun; text: string; isSpace: boolean; w: number }> = []
+        for (const run of runs) {
+          const chosen = selectFont(opts.fontFamily, Boolean(run.bold), Boolean(run.italic))
+          const cleanText = run.text.replace(/\n+/g, ' ')
+          const parts = cleanText.split(/( +)/)
+          for (const part of parts) {
+            if (!part) continue
+            tokens.push({
+              run,
+              text: part,
+              isSpace: /^ +$/.test(part),
+              w: chosen.widthOfTextAtSize(part, opts.fontSize),
+            })
+          }
+        }
+
+        const wrapped: TextRun[][] = []
+        let curLine: Array<{ run: TextRun; text: string; isSpace: boolean; w: number }> = []
+        let curW = 0
+
+        for (const tok of tokens) {
+          if (curLine.length === 0 && tok.isSpace) continue
+          if (!tok.isSpace && curLine.length > 0 && curW + tok.w > boxW) {
+            while (curLine.length > 0 && curLine[curLine.length - 1].isSpace) {
+              curLine.pop()
+            }
+            if (curLine.length > 0) {
+              wrapped.push(curLine.map((t) => ({ ...t.run, text: t.text })))
+            }
+            curLine = [tok]
+            curW = tok.w
+          } else {
+            curLine.push(tok)
+            curW += tok.w
+          }
+        }
+        while (curLine.length > 0 && curLine[curLine.length - 1].isSpace) {
+          curLine.pop()
+        }
+        if (curLine.length > 0) {
+          wrapped.push(curLine.map((t) => ({ ...t.run, text: t.text })))
+        }
+        if (wrapped.length > 0) {
+          lines = wrapped
+        }
+      }
 
       lines.forEach((lineRuns, lineIdx) => {
         const baselineY = opts.y - lineIdx * opts.lineHeight
@@ -857,25 +995,19 @@ export class PdfEditor {
       for (const [pageIndex, items] of pageGroups.entries()) {
         const page = doc.getPage(pageIndex)
         const { width: pageWidth, height: pageHeight } = page.getSize()
-
-        // Cleanly suppress literal matches in vector stream if possible
-        try {
-          this.suppressTextElementsFromPageStreams(doc, pageIndex, items)
-        } catch (e) {
-          console.warn('Stream suppression skipped:', e)
-        }
+        const isBakedRotated = bakedRotatedPages.has(pageIndex)
 
         // Cleanly occlude original text locations so no ghosts remain
         for (const item of items) {
-          const targetBaselineY = item.pdfBaselineY !== undefined
+          const targetBaselineY = !isBakedRotated && item.pdfBaselineY !== undefined
             ? item.pdfBaselineY
             : (pageHeight - ((item.origY ?? item.y) / 100) * pageHeight) - item.fontSize * 0.82
 
-          const targetX = item.pdfX !== undefined
+          const targetX = !isBakedRotated && item.pdfX !== undefined
             ? item.pdfX
             : ((item.origX ?? item.x) / 100) * pageWidth
 
-          const targetW = item.pdfWidth !== undefined
+          const targetW = !isBakedRotated && item.pdfWidth !== undefined
             ? item.pdfWidth
             : ((item.origWidth ?? item.width) / 100) * pageWidth
 
@@ -907,7 +1039,7 @@ export class PdfEditor {
 
             let drawX: number
             let drawY: number
-            if (!isMoved && item.pdfBaselineY !== undefined && item.pdfX !== undefined) {
+            if (!isBakedRotated && !isMoved && item.pdfBaselineY !== undefined && item.pdfX !== undefined) {
               drawX = item.pdfX
               drawY = item.pdfBaselineY
             } else {
@@ -950,8 +1082,9 @@ export class PdfEditor {
         if (pageIndex < 0 || pageIndex >= doc.getPageCount()) continue
         const page = doc.getPage(pageIndex)
         const { width: pageWidth, height: pageHeight } = page.getSize()
+        const isBakedRotated = bakedRotatedPages.has(pageIndex)
 
-        const usePdfCoords = img.pdfX !== undefined && img.pdfY !== undefined
+        const usePdfCoords = !isBakedRotated && img.pdfX !== undefined && img.pdfY !== undefined
         const origX = usePdfCoords ? img.pdfX! : ((img.origX ?? img.x) / 100) * pageWidth
         const origH = usePdfCoords ? img.pdfHeight! : ((img.origHeight ?? img.height) / 100) * pageHeight
         const origY = usePdfCoords ? img.pdfY! : (pageHeight - ((img.origY ?? img.y) / 100) * pageHeight) - origH
@@ -1032,7 +1165,7 @@ export class PdfEditor {
               y: y - textHeight,
               width: textWidth,
               height: textHeight,
-              color: rgb(1, 1, 1),
+              color: parseHex(ann.backgroundColor),
               opacity: 1.0,
             })
           }
@@ -1087,6 +1220,25 @@ export class PdfEditor {
               thickness: strokeWidth,
               color: shapeColor,
               opacity: 0.9,
+            })
+          }
+        } else if (ann.type === 'pen' && ann.points && ann.points.length >= 2) {
+          const penColor = parseHex(ann.color || '#8b5cf6')
+          const strokeWidth = ann.strokeWidth ?? 2
+          const boxW = Math.max(0.5, ann.width ?? 10)
+          const boxH = Math.max(0.5, ann.height ?? 10)
+          const toPdfPt = (pt: { x: number; y: number }) => ({
+            x: ((ann.x + (pt.x / 100) * boxW) / 100) * pageWidth,
+            y: pageHeight - ((ann.y + (pt.y / 100) * boxH) / 100) * pageHeight,
+          })
+          for (let pi = 1; pi < ann.points.length; pi++) {
+            page.drawLine({
+              start: toPdfPt(ann.points[pi - 1]),
+              end: toPdfPt(ann.points[pi]),
+              thickness: strokeWidth,
+              color: penColor,
+              opacity: ann.opacity ?? 1,
+              lineCap: 1 as any,
             })
           }
         } else if (ann.type === 'comment' && ann.text) {
@@ -1155,6 +1307,7 @@ export class PdfEditor {
       originalImages?: PdfImageElement[]
       watermark?: WatermarkOptions
       pageNumbers?: PageNumberOptions
+      pageRotations?: Record<number, number>
     }
   ): Promise<Uint8Array> {
     return this.exportFullEditedPdf(sourceBuffer, options)

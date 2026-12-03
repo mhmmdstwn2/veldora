@@ -21,6 +21,7 @@ export const FloatingPageTools: React.FC = () => {
     insertBlankPage,
     deletePageFromDoc,
     setActiveModal,
+    openConfirm,
   } = usePdfStore()
 
   const handleInsertPage = async () => {
@@ -28,11 +29,18 @@ export const FloatingPageTools: React.FC = () => {
     await insertBlankPage(currentPage)
   }
 
-  const handleDeletePage = async () => {
+  const handleDeletePage = () => {
     if (!currentDoc || pages.length <= 1) return
-    if (confirm(`Delete page ${currentPage}?`)) {
-      await deletePageFromDoc(currentPage)
-    }
+    openConfirm({
+      title: `Hapus Halaman ${currentPage}?`,
+      message: `Halaman ${currentPage} akan dihapus dari dokumen ini.`,
+      confirmLabel: 'Hapus Halaman',
+      cancelLabel: 'Batal',
+      danger: true,
+      onConfirm: async () => {
+        await deletePageFromDoc(currentPage)
+      },
+    })
   }
 
   return (

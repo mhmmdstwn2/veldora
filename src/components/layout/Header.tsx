@@ -16,6 +16,7 @@ import {
   CheckSquare,
   FolderOpen,
   Radio,
+  Search,
 } from 'lucide-react'
 import { usePdfStore } from '@/stores/usePdfStore'
 import { getFileAdapter } from '@/adapters'
@@ -46,6 +47,9 @@ export const Header: React.FC<HeaderProps> = ({ onBackToDashboard }) => {
     setActiveModal,
     editorMode,
     setEditorMode,
+    showError,
+    showToast,
+    setFindOpen,
   } = usePdfStore()
 
   const [isExporting, setIsExporting] = useState(false)
@@ -55,12 +59,20 @@ export const Header: React.FC<HeaderProps> = ({ onBackToDashboard }) => {
     setIsExporting(true)
     try {
       const baseBytes = originalDocBytes || currentDoc.data
+      const pageRotations: Record<number, number> = {}
+      pages.forEach((p) => {
+        if (p.rotation) {
+          pageRotations[p.pageNumber] = p.rotation
+        }
+      })
+
       const finalData = await PdfEditor.exportFullEditedPdf(baseBytes, {
         annotations,
         originalTexts,
         originalImages,
         watermark: watermarkOptions || undefined,
         pageNumbers: pageNumberOptions || undefined,
+        pageRotations,
       })
 
       const adapter = getFileAdapter()
@@ -68,9 +80,10 @@ export const Header: React.FC<HeaderProps> = ({ onBackToDashboard }) => {
       const fileName = `${baseName}_edited.pdf`
 
       await adapter.saveFile(finalData, fileName)
+      showToast('PDF berhasil diekspor')
     } catch (err) {
       console.error('Failed to export PDF:', err)
-      alert('Failed to export PDF.')
+      showError('Gagal mengekspor PDF. Silakan coba lagi.')
     } finally {
       setIsExporting(false)
     }
@@ -206,6 +219,14 @@ export const Header: React.FC<HeaderProps> = ({ onBackToDashboard }) => {
           className="p-1.5 rounded-lg bg-[#171a22] border border-[#242735] text-slate-300 hover:text-white hover:bg-[#252836] transition-colors hidden sm:block"
         >
           <RotateCw className="w-4 h-4" />
+        </button>
+
+        <button
+          onClick={() => setFindOpen(true)}
+          title="Cari & Ganti Teks (Ctrl+F)"
+          className="p-1.5 rounded-lg bg-[#171a22] border border-[#242735] text-slate-300 hover:text-white hover:bg-[#252836] transition-colors"
+        >
+          <Search className="w-4 h-4" />
         </button>
       </div>
 

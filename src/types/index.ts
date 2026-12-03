@@ -11,6 +11,7 @@ export type ToolType =
   | 'circle'
   | 'line'
   | 'arrow'
+  | 'pen'
   | 'image' // Add new image
   | 'sign'
   | 'redact' // True PDF content redaction
@@ -46,7 +47,7 @@ export interface TextRun {
 
 export interface AnnotationItem {
   id: string
-  type: 'highlight' | 'text' | 'comment' | 'shape' | 'signature' | 'image' | 'redact'
+  type: 'highlight' | 'text' | 'comment' | 'shape' | 'pen' | 'signature' | 'image' | 'redact'
   pageNumber: number
   x: number // percentage 0-100
   y: number // percentage 0-100
@@ -65,6 +66,7 @@ export interface AnnotationItem {
   underline?: boolean
   alignment?: 'left' | 'center' | 'right' | 'justify'
   shapeType?: 'rect' | 'circle' | 'line' | 'arrow'
+  points?: Array<{ x: number; y: number }> // percentage 0-100 within bounding box
   dataUrl?: string
   author?: string
   resolved?: boolean

@@ -22,6 +22,8 @@ export interface RenderPageOptions {
 
 export class PdfLoader {
   private static activeRenderTasks = new WeakMap<HTMLCanvasElement, any>()
+  private static canvasRenderTokens = new WeakMap<HTMLCanvasElement, number>()
+  private static canvasRenderQueues = new WeakMap<HTMLCanvasElement, Promise<void>>()
 
   static async loadDocument(data: Uint8Array) {
     // CRITICAL: Clone the buffer using data.slice() so the PDF.js Web Worker never detaches the original ArrayBuffer!
@@ -43,8 +45,11 @@ export class PdfLoader {
     pageNumber: number,
     canvas: HTMLCanvasElement,
     options: RenderPageOptions = {}
-  ) {
-    // 1. If there's an ongoing render task on this canvas, cancel it cleanly first!
+  ): Promise<{ width: number; height: number; cancelled?: boolean }> {
+    const myToken = (this.canvasRenderTokens.get(canvas) ?? 0) + 1
+    this.canvasRenderTokens.set(canvas, myToken)
+
+    // Cancel any currently active PDF.js render task immediately
     const existingTask = this.activeRenderTasks.get(canvas)
     if (existingTask) {
       try {
@@ -52,56 +57,91 @@ export class PdfLoader {
       } catch {
         // ignore
       }
-      this.activeRenderTasks.delete(canvas)
     }
 
-    const page = await pdfDoc.getPage(pageNumber)
-    const scale = options.scale ?? 1.5
-    const rotation = (page.rotate + (options.rotation ?? 0)) % 360
-
-    const viewport = page.getViewport({ scale, rotation })
-    canvas.width = viewport.width
-    canvas.height = viewport.height
-
-    const ctx = canvas.getContext('2d')
-    if (!ctx) throw new Error('Canvas 2D context not available')
-
-    ctx.clearRect(0, 0, canvas.width, canvas.height)
-
-    const renderContext = {
-      canvasContext: ctx,
-      viewport,
+    const prevQueue = this.canvasRenderQueues.get(canvas) ?? Promise.resolve()
+    let result: { width: number; height: number; cancelled?: boolean } = {
+      width: canvas.width,
+      height: canvas.height,
+      cancelled: true,
     }
 
-    const renderTask = page.render(renderContext)
-    this.activeRenderTasks.set(canvas, renderTask)
+    const currentQueue = prevQueue
+      .catch(() => {})
+      .then(async () => {
+        // If a newer render call arrived while waiting for the previous one to settle, bail out
+        if (this.canvasRenderTokens.get(canvas) !== myToken) {
+          return
+        }
 
-    try {
-      await renderTask.promise
-    } catch (err: any) {
-      // RenderingCancelledException is expected when fast-switching pages or zooming
-      if (err?.name === 'RenderingCancelledException') {
-        return { width: viewport.width, height: viewport.height }
-      }
-      throw err
-    } finally {
-      if (this.activeRenderTasks.get(canvas) === renderTask) {
-        this.activeRenderTasks.delete(canvas)
-      }
-    }
+        const page = await pdfDoc.getPage(pageNumber)
+        if (this.canvasRenderTokens.get(canvas) !== myToken) {
+          return
+        }
 
-    return { width: viewport.width, height: viewport.height }
+        const scale = options.scale ?? 1.5
+        const rotation = (page.rotate + (options.rotation ?? 0)) % 360
+
+        const viewport = page.getViewport({ scale, rotation })
+        canvas.width = viewport.width
+        canvas.height = viewport.height
+
+        const ctx = canvas.getContext('2d')
+        if (!ctx) throw new Error('Canvas 2D context not available')
+
+        ctx.clearRect(0, 0, canvas.width, canvas.height)
+
+        const renderContext = {
+          canvasContext: ctx,
+          viewport,
+        }
+
+        const renderTask = page.render(renderContext)
+        this.activeRenderTasks.set(canvas, renderTask)
+
+        if (this.canvasRenderTokens.get(canvas) !== myToken) {
+          try {
+            renderTask.cancel()
+          } catch {
+            // ignore
+          }
+        }
+
+        try {
+          await renderTask.promise
+          result = { width: viewport.width, height: viewport.height }
+        } catch (err: any) {
+          if (
+            err?.name === 'RenderingCancelledException' ||
+            this.canvasRenderTokens.get(canvas) !== myToken
+          ) {
+            result = { width: viewport.width, height: viewport.height, cancelled: true }
+            return
+          }
+          throw err
+        } finally {
+          if (this.activeRenderTasks.get(canvas) === renderTask) {
+            this.activeRenderTasks.delete(canvas)
+          }
+        }
+      })
+
+    this.canvasRenderQueues.set(canvas, currentQueue)
+    await currentQueue
+    return result
   }
 
   static async generateThumbnail(
     pdfDoc: pdfjsLib.PDFDocumentProxy,
     pageNumber: number,
-    maxWidth = 160
+    maxWidth = 160,
+    extraRotation = 0
   ): Promise<string> {
     const page = await pdfDoc.getPage(pageNumber)
-    const viewport = page.getViewport({ scale: 1.0 })
+    const rotation = (((page.rotate + extraRotation) % 360) + 360) % 360
+    const viewport = page.getViewport({ scale: 1.0, rotation })
     const scale = maxWidth / viewport.width
-    const scaledViewport = page.getViewport({ scale })
+    const scaledViewport = page.getViewport({ scale, rotation })
 
     const canvas = document.createElement('canvas')
     canvas.width = scaledViewport.width

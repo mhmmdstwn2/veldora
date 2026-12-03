@@ -21,6 +21,7 @@ import {
   ShieldCheck,
   RotateCcw,
   Palette,
+  Pencil,
 } from 'lucide-react'
 import { usePdfStore } from '@/stores/usePdfStore'
 
@@ -214,6 +215,15 @@ export const EditorToolbar: React.FC = () => {
             }`}
           >
             <MoveUpRight className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={() => setActiveTool('pen')}
+            title="Coretan Bebas (Freehand Pen)"
+            className={`p-1.5 rounded-md transition-colors ${
+              activeTool === 'pen' ? 'bg-brand-violet text-white' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <Pencil className="w-3.5 h-3.5" />
           </button>
         </div>
 

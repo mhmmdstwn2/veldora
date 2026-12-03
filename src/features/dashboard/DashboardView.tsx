@@ -21,9 +21,12 @@ import {
   Stamp,
   Hash,
   Shield,
+  History,
+  RotateCcw,
 } from 'lucide-react'
 import { usePdfStore } from '@/stores/usePdfStore'
 import { ToolType } from '@/types'
+import { SavedDraft, getLatestDraft, clearLatestDraft } from '@/services/draft-storage'
 
 interface DashboardViewProps {
   onOpenEditor: () => void
@@ -33,18 +36,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenEditor }) =>
   const {
     openFileWithPicker,
     loadDocumentFromData,
+    restoreFromDraft,
     recentFiles,
     loadRecentFiles,
     setActiveModal,
     setActiveTool,
     currentDoc,
+    showToast,
   } = usePdfStore()
 
   const [isDragging, setIsDragging] = useState(false)
+  const [savedDraft, setSavedDraft] = useState<SavedDraft | null>(null)
+  const [isRestoringDraft, setIsRestoringDraft] = useState(false)
 
   useEffect(() => {
     loadRecentFiles()
-  }, [loadRecentFiles])
+    if (!currentDoc) {
+      getLatestDraft()
+        .then((d) => setSavedDraft(d))
+        .catch(() => {})
+    }
+  }, [loadRecentFiles, currentDoc])
 
   const handleDrop = async (e: React.DragEvent) => {
     e.preventDefault()
@@ -62,6 +74,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenEditor }) =>
   const handleToolClick = (modalType: string | null, toolType?: ToolType) => {
     if (!currentDoc) {
       openFileWithPicker().then(() => {
+        if (!usePdfStore.getState().currentDoc) return
         if (toolType) setActiveTool(toolType)
         if (modalType) setActiveModal(modalType)
         onOpenEditor()
@@ -72,6 +85,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenEditor }) =>
     if (toolType) setActiveTool(toolType)
     if (modalType) setActiveModal(modalType)
     onOpenEditor()
+  }
+
+  const handleRestoreDraft = async () => {
+    if (!savedDraft || isRestoringDraft) return
+    setIsRestoringDraft(true)
+    try {
+      await restoreFromDraft(savedDraft)
+      onOpenEditor()
+    } finally {
+      setIsRestoringDraft(false)
+    }
+  }
+
+  const handleDiscardDraft = async () => {
+    await clearLatestDraft()
+    setSavedDraft(null)
+    showToast('Draft tersimpan dihapus')
   }
 
   const tools = [
@@ -256,7 +286,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenEditor }) =>
             <button
               onClick={async () => {
                 await openFileWithPicker()
-                onOpenEditor()
+                if (usePdfStore.getState().currentDoc) {
+                  onOpenEditor()
+                }
               }}
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl font-medium text-sm bg-gradient-to-r from-brand-purple to-brand-violet hover:from-brand-violet hover:to-purple-500 text-white shadow-lg shadow-brand-purple/25 hover:shadow-brand-purple/40 transition-all duration-200"
             >
@@ -276,6 +308,50 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenEditor }) =>
           </div>
         </div>
 
+        {/* Auto-Saved Draft Recovery Banner */}
+        {savedDraft && !currentDoc && (
+          <div className="bg-gradient-to-r from-brand-purple/15 via-[#181b28] to-indigo-950/30 border border-brand-violet/40 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-lg">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-brand-violet/20 border border-brand-violet/40 text-brand-violet flex items-center justify-center shrink-0">
+                <History className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-purple-300">
+                    Draft Otomatis Tersimpan
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    • {new Date(savedDraft.savedAt).toLocaleString()}
+                  </span>
+                </div>
+                <p className="text-sm font-semibold text-white truncate mt-0.5">
+                  {savedDraft.name}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleDiscardDraft}
+                disabled={isRestoringDraft}
+                className="px-3 py-2 rounded-xl text-xs font-medium text-slate-400 hover:text-rose-300 hover:bg-rose-950/40 border border-transparent hover:border-rose-800/40 transition-colors"
+              >
+                Hapus Draft
+              </button>
+              <button
+                type="button"
+                onClick={handleRestoreDraft}
+                disabled={isRestoringDraft}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-brand-violet hover:bg-purple-500 text-white shadow-md shadow-brand-violet/20 transition-all disabled:opacity-50"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                {isRestoringDraft ? 'Memulihkan...' : 'Pulihkan Draft'}
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Drag and Drop Zone */}
         <div
           onDragOver={(e) => {
@@ -286,7 +362,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onOpenEditor }) =>
           onDrop={handleDrop}
           onClick={async () => {
             await openFileWithPicker()
-            onOpenEditor()
+            if (usePdfStore.getState().currentDoc) {
+              onOpenEditor()
+            }
           }}
           className={`border-2 border-dashed rounded-2xl p-8 text-center cursor-pointer transition-all duration-200 ${
             isDragging

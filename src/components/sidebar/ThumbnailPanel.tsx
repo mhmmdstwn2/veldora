@@ -13,6 +13,7 @@ import {
   PenTool,
   MessageSquare,
   Square,
+  Pencil,
 } from 'lucide-react'
 import { usePdfStore } from '@/stores/usePdfStore'
 import { PdfOutlineItem } from '@/types'
@@ -38,6 +39,8 @@ export const ThumbnailPanel: React.FC = () => {
     deleteOriginalText,
     deleteOriginalImage,
     removeAnnotation,
+    showError,
+    openConfirm,
   } = usePdfStore()
 
   const handleAddBlankPage = async () => {
@@ -45,15 +48,22 @@ export const ThumbnailPanel: React.FC = () => {
     await insertBlankPage(currentPage)
   }
 
-  const handleDeletePage = async (pageNumber: number) => {
+  const handleDeletePage = (pageNumber: number) => {
     if (!currentDoc || pages.length <= 1) {
-      alert('Cannot delete the only page in the document.')
+      showError('Tidak dapat menghapus satu-satunya halaman di dokumen.')
       return
     }
 
-    if (confirm(`Are you sure you want to delete page ${pageNumber}?`)) {
-      await deletePageFromDoc(pageNumber)
-    }
+    openConfirm({
+      title: `Hapus Halaman ${pageNumber}?`,
+      message: `Halaman ${pageNumber} akan dihapus dari dokumen. Pastikan perubahan lain sudah diekspor jika diperlukan.`,
+      confirmLabel: 'Hapus Halaman',
+      cancelLabel: 'Batal',
+      danger: true,
+      onConfirm: async () => {
+        await deletePageFromDoc(pageNumber)
+      },
+    })
   }
 
   // Current page elements for Layers tab
@@ -196,7 +206,7 @@ export const ThumbnailPanel: React.FC = () => {
                       <button
                         onClick={(e) => {
                           e.stopPropagation()
-                          rotateCurrentPage(90)
+                          rotateCurrentPage(90, p.pageNumber)
                         }}
                         title="Rotate 90°"
                         className="p-1 hover:text-brand-violet text-white transition-colors"
@@ -381,12 +391,17 @@ export const ThumbnailPanel: React.FC = () => {
                         {ann.type === 'shape' && (
                           <Square className="w-3.5 h-3.5 text-blue-400 shrink-0" />
                         )}
+                        {ann.type === 'pen' && (
+                          <Pencil className="w-3.5 h-3.5 text-pink-400 shrink-0" />
+                        )}
                         <span className="truncate capitalize">
                           {ann.type === 'redact'
                             ? 'Redaction'
                             : ann.type === 'comment'
                               ? `Comment: ${ann.text || 'Note'}`
-                              : ann.text || `${ann.type} #${i + 1}`}
+                              : ann.type === 'pen'
+                                ? `Coretan #${i + 1}`
+                                : ann.text || `${ann.type} #${i + 1}`}
                         </span>
                       </div>
                       <button

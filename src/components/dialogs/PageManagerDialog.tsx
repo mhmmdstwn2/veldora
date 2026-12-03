@@ -4,8 +4,16 @@ import { usePdfStore } from '@/stores/usePdfStore'
 import { PdfEditor } from '@/core/pdf/pdf-editor'
 
 export const PageManagerDialog: React.FC = () => {
-  const { currentDoc, pages, activeModal, setActiveModal, loadDocumentFromData, setCurrentPage } =
-    usePdfStore()
+  const {
+    currentDoc,
+    pages,
+    activeModal,
+    setActiveModal,
+    loadDocumentFromData,
+    setCurrentPage,
+    showError,
+    showToast,
+  } = usePdfStore()
 
   const [order, setOrder] = useState<number[]>(() => pages.map((p) => p.pageNumber))
   const [deleted, setDeleted] = useState<number[]>([])
@@ -25,7 +33,7 @@ export const PageManagerDialog: React.FC = () => {
       setDeleted(deleted.filter((p) => p !== pageNumber))
     } else {
       if (order.length - deleted.length <= 1) {
-        alert('You must keep at least 1 page in the document.')
+        showError('Dokumen harus memiliki minimal 1 halaman.')
         return
       }
       setDeleted([...deleted, pageNumber])
@@ -53,12 +61,13 @@ export const PageManagerDialog: React.FC = () => {
         currentBuffer = await PdfEditor.reorderPages(currentBuffer, remainingOrder)
         await loadDocumentFromData(currentBuffer, currentDoc.name, currentDoc.path)
         setCurrentPage(1)
+        showToast('Susunan halaman diperbarui')
       }
 
       setActiveModal(null)
     } catch (e) {
       console.error(e)
-      alert('Failed to update pages.')
+      showError('Gagal memperbarui susunan halaman.')
     } finally {
       setIsProcessing(false)
     }

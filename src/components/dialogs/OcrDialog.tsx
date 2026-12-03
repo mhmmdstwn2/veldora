@@ -14,6 +14,8 @@ export const OcrDialog: React.FC = () => {
     setActiveModal,
     applyOcrEditableText,
     loadDocumentFromData,
+    showError,
+    showToast,
   } = usePdfStore()
 
   const [mode, setMode] = useState<'searchable' | 'editable'>('searchable')
@@ -24,15 +26,17 @@ export const OcrDialog: React.FC = () => {
   const [isRunning, setIsRunning] = useState(false)
   const [progress, setProgress] = useState<OcrProgress | null>(null)
   const [completedBytes, setCompletedBytes] = useState<Uint8Array | null>(null)
+  const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
   if (activeModal !== 'ocr' || !currentDoc) return null
 
   const handleStartOcr = async () => {
+    setErrorMsg(null)
     const langs: ('ind' | 'eng')[] = []
     if (langInd) langs.push('ind')
     if (langEng) langs.push('eng')
     if (langs.length === 0) {
-      alert('Pilih setidaknya satu bahasa (Indonesia atau Inggris).')
+      setErrorMsg('Pilih setidaknya satu bahasa (Indonesia atau Inggris).')
       return
     }
 
@@ -78,11 +82,14 @@ export const OcrDialog: React.FC = () => {
         )
 
         applyOcrEditableText(editableElements)
+        showToast('Teks OCR berhasil diekstrak ke halaman')
         setActiveModal(null)
       }
     } catch (e: any) {
       console.error('OCR Error:', e)
-      alert(`OCR Gagal: ${e?.message || 'Periksa dokumen'}`)
+      const msg = `OCR Gagal: ${e?.message || 'Periksa dokumen'}`
+      setErrorMsg(msg)
+      showError(msg)
     } finally {
       setIsRunning(false)
     }
@@ -93,6 +100,7 @@ export const OcrDialog: React.FC = () => {
     const adapter = getFileAdapter()
     const base = currentDoc.name.replace(/\.[^/.]+$/, '')
     await adapter.saveFile(completedBytes, `${base}_searchable.pdf`)
+    showToast('PDF Searchable berhasil disimpan')
     setActiveModal(null)
     setCompletedBytes(null)
   }
@@ -249,6 +257,12 @@ export const OcrDialog: React.FC = () => {
                       style={{ width: `${Math.round(progress.progress * 100)}%` }}
                     />
                   </div>
+                </div>
+              )}
+              {/* Error Notice */}
+              {errorMsg && (
+                <div className="p-3 bg-rose-950/50 border border-rose-700/50 rounded-xl text-rose-200 text-xs">
+                  {errorMsg}
                 </div>
               )}
             </>
