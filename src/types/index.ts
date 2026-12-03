@@ -63,6 +63,7 @@ export interface AnnotationItem {
   fontWeight?: string | number
   fontStyle?: string
   underline?: boolean
+  alignment?: 'left' | 'center' | 'right' | 'justify'
   shapeType?: 'rect' | 'circle' | 'line' | 'arrow'
   dataUrl?: string
   author?: string
@@ -96,7 +97,7 @@ export interface PdfTextElement {
   underline?: boolean
   color: string
   backgroundColor?: string
-  alignment?: 'left' | 'center' | 'right'
+  alignment?: 'left' | 'center' | 'right' | 'justify'
   lineHeight?: number
   lineCount?: number
   isModified?: boolean

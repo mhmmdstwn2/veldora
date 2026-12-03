@@ -15,6 +15,7 @@ import {
   AlignLeft,
   AlignCenter,
   AlignRight,
+  AlignJustify,
   Upload,
   Bold,
   Italic,
@@ -440,44 +441,51 @@ export const PropertiesPanel: React.FC = () => {
                   />
 
                   {/* Alignment */}
-                  <div>
+                  <div data-rich-format-control="true">
                     <label className="block text-[11px] font-medium text-slate-400 mb-1.5">
                       Alignment
                     </label>
-                    <div className="grid grid-cols-3 gap-1 bg-[#181b26] p-1 rounded-lg border border-[#272b3c]">
-                      <button
-                        onClick={() => {
-                          if (isOrig) updateOriginalText(textObj.id, { alignment: 'left' })
-                        }}
-                        className={`py-1 flex items-center justify-center rounded ${(textObj as any).alignment === 'left' || !(textObj as any).alignment
-                            ? 'bg-brand-violet text-white'
-                            : 'text-slate-400 hover:text-white'
-                          }`}
-                      >
-                        <AlignLeft className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        onClick={() => {
-                          if (isOrig) updateOriginalText(textObj.id, { alignment: 'center' })
-                        }}
-                        className={`py-1 flex items-center justify-center rounded ${(textObj as any).alignment === 'center'
-                            ? 'bg-brand-violet text-white'
-                            : 'text-slate-400 hover:text-white'
-                          }`}
-                      >
-                        <AlignCenter className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        onClick={() => {
-                          if (isOrig) updateOriginalText(textObj.id, { alignment: 'right' })
-                        }}
-                        className={`py-1 flex items-center justify-center rounded ${(textObj as any).alignment === 'right'
-                            ? 'bg-brand-violet text-white'
-                            : 'text-slate-400 hover:text-white'
-                          }`}
-                      >
-                        <AlignRight className="w-3.5 h-3.5" />
-                      </button>
+                    <div className="grid grid-cols-4 gap-1 bg-[#181b26] p-1 rounded-lg border border-[#272b3c]">
+                      {[
+                        { id: 'left' as const, icon: AlignLeft, title: 'Rata Kiri (Ctrl+L)' },
+                        { id: 'center' as const, icon: AlignCenter, title: 'Rata Tengah (Ctrl+E)' },
+                        { id: 'right' as const, icon: AlignRight, title: 'Rata Kanan (Ctrl+R)' },
+                        { id: 'justify' as const, icon: AlignJustify, title: 'Rata Kiri-Kanan / Justify (Ctrl+J)' },
+                      ].map((opt) => {
+                        const Icon = opt.icon
+                        const currentAlign = (textObj as any).alignment || 'left'
+                        const isActive = currentAlign === opt.id
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            data-rich-format-control="true"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              if (document.querySelector('[contenteditable="true"][role="textbox"]')) {
+                                window.dispatchEvent(
+                                  new CustomEvent('veldora:format-inline', {
+                                    detail: { command: 'align', value: opt.id },
+                                  })
+                                )
+                              }
+                              if (isOrig) {
+                                updateOriginalText(textObj.id, { alignment: opt.id })
+                              } else {
+                                updateAnnotation(textObj.id, { alignment: opt.id })
+                              }
+                            }}
+                            title={opt.title}
+                            className={`py-1.5 flex items-center justify-center rounded transition-colors ${
+                              isActive
+                                ? 'bg-brand-violet text-white'
+                                : 'text-slate-400 hover:text-white hover:bg-[#232736]'
+                            }`}
+                          >
+                            <Icon className="w-3.5 h-3.5" />
+                          </button>
+                        )
+                      })}
                     </div>
                   </div>
 

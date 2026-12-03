@@ -134,6 +134,7 @@ export const PdfCanvasViewer: React.FC = () => {
     fontWeight?: string | number
     fontStyle?: string
     underline?: boolean
+    alignment?: 'left' | 'center' | 'right' | 'justify'
   }>({
     visible: false,
     x: 0,
@@ -637,6 +638,7 @@ export const PdfCanvasViewer: React.FC = () => {
           fontWeight: inlineEditor.fontWeight,
           fontStyle: inlineEditor.fontStyle,
           underline: inlineEditor.underline,
+          alignment: inlineEditor.alignment,
           width: autoWidth ? Math.round(autoWidth * 10) / 10 : undefined,
           isModified: true,
         })
@@ -646,6 +648,7 @@ export const PdfCanvasViewer: React.FC = () => {
           runs: finalRuns,
           fontSize: inlineEditor.fontSize,
           color: inlineEditor.color,
+          alignment: inlineEditor.alignment,
           backgroundColor: inlineEditor.isWhiteout ? '#ffffff' : undefined,
         })
       } else {
@@ -659,6 +662,7 @@ export const PdfCanvasViewer: React.FC = () => {
           color: inlineEditor.color,
           fontSize: inlineEditor.fontSize,
           fontFamily: inlineEditor.fontFamily,
+          alignment: inlineEditor.alignment,
           backgroundColor: inlineEditor.isWhiteout ? '#ffffff' : undefined,
         })
       }
@@ -1078,6 +1082,7 @@ export const PdfCanvasViewer: React.FC = () => {
       fontWeight: ann.fontWeight,
       fontStyle: ann.fontStyle,
       underline: ann.underline,
+      alignment: ann.alignment || 'left',
     })
   }
 
@@ -1104,6 +1109,7 @@ export const PdfCanvasViewer: React.FC = () => {
       fontWeight: txt.fontWeight ?? (txt.fontFamily?.includes('Bold') ? 700 : 400),
       fontStyle: txt.fontStyle ?? (txt.fontFamily?.includes('Italic') ? 'italic' : 'normal'),
       underline: txt.underline,
+      alignment: txt.alignment || 'left',
     })
   }
 
@@ -1203,6 +1209,29 @@ export const PdfCanvasViewer: React.FC = () => {
         inlineEditor.visible
       ) {
         return
+      }
+
+      // Alignment shortcuts (Ctrl+L, Ctrl+E, Ctrl+R, Ctrl+J) when a text object is selected
+      if ((e.ctrlKey || e.metaKey) && ['l', 'e', 'r', 'j'].includes(e.key.toLowerCase())) {
+        const state = usePdfStore.getState()
+        const selObj = state.selectedObject
+        if (selObj?.type === 'text') {
+          e.preventDefault()
+          const keyMap: Record<string, 'left' | 'center' | 'right' | 'justify'> = {
+            l: 'left',
+            e: 'center',
+            r: 'right',
+            j: 'justify',
+          }
+          const nextAlign = keyMap[e.key.toLowerCase()]
+          const isOrig = state.originalTexts.some((t) => t.id === selObj.id)
+          if (isOrig) {
+            updateOriginalText(selObj.id, { alignment: nextAlign, isModified: true })
+          } else {
+            updateAnnotation(selObj.id, { alignment: nextAlign })
+          }
+          return
+        }
       }
 
       // Formatting shortcuts (Ctrl+B, Ctrl+I, Ctrl+U) when a text object is selected
@@ -1665,13 +1694,16 @@ export const PdfCanvasViewer: React.FC = () => {
                     <span
                       style={{
                         display: 'block',
+                        width: '100%',
+                        textAlign: txt.alignment || 'left',
+                        textAlignLast: txt.alignment === 'justify' ? 'left' : undefined,
                         fontSize: `${txt.fontSize * effectiveScale}px`,
                         color: txt.color || '#000000',
                         fontFamily: getCssFontFamily(txt.fontFamily),
                         lineHeight: txt.lineHeight
                           ? `${txt.lineHeight * effectiveScale}px`
                           : 1.35,
-                        whiteSpace: 'pre',
+                        whiteSpace: txt.alignment === 'justify' ? 'pre-wrap' : 'pre',
                         wordBreak: 'normal',
                         overflowWrap: 'break-word',
                       }}
@@ -1686,7 +1718,7 @@ export const PdfCanvasViewer: React.FC = () => {
                             color: run.color || undefined,
                           }}
                         >
-                          {run.text}
+                          {txt.alignment === 'justify' ? run.text.replace(/\n/g, ' ') : run.text}
                         </span>
                       ))}
                     </span>
@@ -2054,6 +2086,8 @@ export const PdfCanvasViewer: React.FC = () => {
                       color: ann.color || '#0f172a',
                       fontSize: `${(ann.fontSize || 14) * effectiveScale}px`,
                       fontFamily: getCssFontFamily(ann.fontFamily),
+                      textAlign: ann.alignment || 'left',
+                      textAlignLast: ann.alignment === 'justify' ? 'left' : undefined,
                       backgroundColor: ann.backgroundColor || undefined,
                     }}
                     title="Klik dan tahan untuk geser, double-click untuk edit teks"
@@ -2436,6 +2470,26 @@ export const PdfCanvasViewer: React.FC = () => {
                         applyInlineFormat('underline')
                         return
                       }
+                      if ((e.ctrlKey || e.metaKey) && ['l', 'e', 'r', 'j'].includes(e.key.toLowerCase())) {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        const alignMap: Record<string, 'left' | 'center' | 'right' | 'justify'> = {
+                          l: 'left',
+                          e: 'center',
+                          r: 'right',
+                          j: 'justify',
+                        }
+                        const nextAlign = alignMap[e.key.toLowerCase()]
+                        setInlineEditor((prev) => ({ ...prev, alignment: nextAlign }))
+                        if (inlineEditor.id) {
+                          if (inlineEditor.isOriginalText) {
+                            updateOriginalText(inlineEditor.id, { alignment: nextAlign })
+                          } else {
+                            updateAnnotation(inlineEditor.id, { alignment: nextAlign })
+                          }
+                        }
+                        return
+                      }
                       if (
                         e.key === 'Enter' &&
                         !e.shiftKey &&
@@ -2458,7 +2512,9 @@ export const PdfCanvasViewer: React.FC = () => {
                       lineHeight: inlineEditor.lineHeight
                         ? `${inlineEditor.lineHeight * effectiveScale}px`
                         : 1.35,
-                      whiteSpace: 'pre',
+                      textAlign: inlineEditor.alignment || 'left',
+                      textAlignLast: inlineEditor.alignment === 'justify' ? 'left' : undefined,
+                      whiteSpace: inlineEditor.alignment === 'justify' ? 'pre-wrap' : 'pre',
                       wordBreak: 'normal',
                       overflowWrap: 'break-word',
                     }}

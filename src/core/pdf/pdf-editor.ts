@@ -756,32 +756,87 @@ export class PdfEditor {
         lineHeight: number
         fontFamily?: string
         color: ReturnType<typeof rgb>
+        alignment?: 'left' | 'center' | 'right' | 'justify'
+        boxWidth?: number
       }
     ) => {
       const lines = splitRunsByLine(runs)
+      const align = opts.alignment || 'left'
+      const boxW = opts.boxWidth || 0
+
       lines.forEach((lineRuns, lineIdx) => {
-        let cursorX = opts.x
         const baselineY = opts.y - lineIdx * opts.lineHeight
-        for (const run of lineRuns) {
+        const measured = lineRuns.map((run) => {
           const chosen = selectFont(opts.fontFamily, Boolean(run.bold), Boolean(run.italic))
+          const w = chosen.widthOfTextAtSize(run.text, opts.fontSize)
+          return { run, chosen, w }
+        })
+        const totalLineWidth = measured.reduce((sum, m) => sum + m.w, 0)
+
+        let cursorX = opts.x
+        let extraSpacePerGap = 0
+        if (boxW > totalLineWidth && totalLineWidth > 0) {
+          if (align === 'center') {
+            cursorX = opts.x + (boxW - totalLineWidth) / 2
+          } else if (align === 'right') {
+            cursorX = opts.x + (boxW - totalLineWidth)
+          } else if (align === 'justify' && lineIdx < lines.length - 1) {
+            const spaceCount = lineRuns.reduce(
+              (cnt, r) => cnt + (r.text.match(/ /g) || []).length,
+              0
+            )
+            if (spaceCount > 0) {
+              extraSpacePerGap = (boxW - totalLineWidth) / spaceCount
+            }
+          }
+        }
+
+        for (const { run, chosen, w } of measured) {
           const runColor = run.color ? parseHex(run.color) : opts.color
-          page.drawText(run.text, {
-            x: cursorX,
-            y: baselineY,
-            size: opts.fontSize,
-            font: chosen,
-            color: runColor,
-          })
-          const runWidth = chosen.widthOfTextAtSize(run.text, opts.fontSize)
-          if (run.underline && runWidth > 0) {
-            page.drawLine({
-              start: { x: cursorX, y: baselineY - opts.fontSize * 0.12 },
-              end: { x: cursorX + runWidth, y: baselineY - opts.fontSize * 0.12 },
-              thickness: Math.max(0.6, opts.fontSize * 0.06),
+          if (extraSpacePerGap > 0 && run.text.includes(' ')) {
+            const words = run.text.split(' ')
+            words.forEach((word, wi) => {
+              if (word) {
+                page.drawText(word, {
+                  x: cursorX,
+                  y: baselineY,
+                  size: opts.fontSize,
+                  font: chosen,
+                  color: runColor,
+                })
+                const ww = chosen.widthOfTextAtSize(word, opts.fontSize)
+                if (run.underline && ww > 0) {
+                  page.drawLine({
+                    start: { x: cursorX, y: baselineY - opts.fontSize * 0.12 },
+                    end: { x: cursorX + ww, y: baselineY - opts.fontSize * 0.12 },
+                    thickness: Math.max(0.6, opts.fontSize * 0.06),
+                    color: runColor,
+                  })
+                }
+                cursorX += ww
+              }
+              if (wi < words.length - 1) {
+                cursorX += chosen.widthOfTextAtSize(' ', opts.fontSize) + extraSpacePerGap
+              }
+            })
+          } else {
+            page.drawText(run.text, {
+              x: cursorX,
+              y: baselineY,
+              size: opts.fontSize,
+              font: chosen,
               color: runColor,
             })
+            if (run.underline && w > 0) {
+              page.drawLine({
+                start: { x: cursorX, y: baselineY - opts.fontSize * 0.12 },
+                end: { x: cursorX + w, y: baselineY - opts.fontSize * 0.12 },
+                thickness: Math.max(0.6, opts.fontSize * 0.06),
+                color: runColor,
+              })
+            }
+            cursorX += w
           }
-          cursorX += runWidth
         }
       })
     }
@@ -862,6 +917,7 @@ export class PdfEditor {
             }
 
             const runs = getEffectiveRuns(item)
+            const boxWidth = (item.width / 100) * pageWidth
             drawRichRuns(page, runs, {
               x: drawX,
               y: drawY,
@@ -869,6 +925,8 @@ export class PdfEditor {
               lineHeight: item.lineHeight || item.fontSize * 1.35,
               fontFamily: item.fontFamily,
               color: parseHex(item.color),
+              alignment: item.alignment,
+              boxWidth,
             })
           }
         }
@@ -987,6 +1045,8 @@ export class PdfEditor {
             lineHeight: fontSize * 1.35,
             fontFamily: ann.fontFamily,
             color: parseHex(ann.color),
+            alignment: ann.alignment,
+            boxWidth: ann.width ? (ann.width / 100) * pageWidth : undefined,
           })
         } else if (ann.type === 'highlight') {
           page.drawRectangle({
