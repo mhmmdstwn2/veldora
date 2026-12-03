@@ -1,4 +1,5 @@
 import * as pdfjsLib from 'pdfjs-dist'
+import pako from 'pako'
 import { PDFDocument, PDFName, PDFDict, PDFArray, PDFNumber } from 'pdf-lib'
 import { PdfTextElement, PdfImageElement, PdfOutlineItem, TextRun } from '@/types'
 import { extractImageWithContentBounds } from '@/utils/image-utils'
@@ -10,6 +11,63 @@ interface PdfNativeFontMeta {
   baseFont: string
   isBold: boolean
   isItalic: boolean
+}
+
+function parseEmbeddedTtfFlags(rawBytes: Uint8Array): { isBold: boolean; isItalic: boolean } {
+  try {
+    let bytes = rawBytes
+    // Decompress FlateDecode stream if needed (zlib header 0x78)
+    if (bytes.length > 2 && bytes[0] === 0x78) {
+      try {
+        bytes = pako.inflate(bytes)
+      } catch {
+        // already uncompressed or different stream
+      }
+    }
+    if (bytes.length < 16) return { isBold: false, isItalic: false }
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    const numTables = view.getUint16(4, false)
+    if (numTables > 128 || 12 + numTables * 16 > bytes.length) {
+      return { isBold: false, isItalic: false }
+    }
+
+    let headOff = 0
+    let os2Off = 0
+    let postOff = 0
+    for (let i = 0; i < numTables; i++) {
+      const base = 12 + i * 16
+      const tag = String.fromCharCode(bytes[base], bytes[base + 1], bytes[base + 2], bytes[base + 3])
+      const off = view.getUint32(base + 8, false)
+      const len = view.getUint32(base + 12, false)
+      if (off + len > bytes.length) continue
+      if (tag === 'head') headOff = off
+      else if (tag === 'OS/2') os2Off = off
+      else if (tag === 'post') postOff = off
+    }
+
+    let isBold = false
+    let isItalic = false
+
+    if (headOff && headOff + 46 <= bytes.length) {
+      const macStyle = view.getUint16(headOff + 44, false)
+      if (macStyle & 1) isBold = true
+      if (macStyle & 2) isItalic = true
+    }
+    if (os2Off && os2Off + 64 <= bytes.length) {
+      const usWeight = view.getUint16(os2Off + 4, false)
+      const fsSel = view.getUint16(os2Off + 62, false)
+      if (usWeight >= 600 || (fsSel & 32) !== 0) isBold = true
+      if ((fsSel & 1) !== 0) isItalic = true
+    }
+    if (postOff && postOff + 8 <= bytes.length) {
+      const italicAngle = view.getInt32(postOff + 4, false) / 65536
+      if (Math.abs(italicAngle) > 2) isItalic = true
+    }
+
+    return { isBold, isItalic }
+  } catch {
+    return { isBold: false, isItalic: false }
+  }
 }
 
 async function extractNativePageFonts(
@@ -57,6 +115,7 @@ async function extractNativePageFonts(
       let flags = 0
       let italicAngle = 0
       let fontWeight = 400
+      let ttfFlags = { isBold: false, isItalic: false }
       if (descriptor) {
         const fdName = descriptor.lookup(PDFName.of('FontName'))
         if (fdName && baseFont === resName) {
@@ -68,16 +127,22 @@ async function extractNativePageFonts(
         if (ia) italicAngle = ia.asNumber()
         const fw = descriptor.lookupMaybe(PDFName.of('FontWeight'), PDFNumber)
         if (fw) fontWeight = fw.asNumber()
+        const ff2 = descriptor.lookup(PDFName.of('FontFile2')) as any
+        if (ff2 && ff2.contents instanceof Uint8Array) {
+          ttfFlags = parseEmbeddedTtfFlags(ff2.contents)
+        }
       }
 
       const lower = baseFont.toLowerCase()
       const isItalic =
+        ttfFlags.isItalic ||
         (flags & 64) !== 0 ||
         Math.abs(italicAngle) > 2 ||
         lower.includes('italic') ||
         lower.includes('oblique') ||
         /(?:^|[-_,])(it|ital|obl)(?:$|[-_,0-9])/.test(lower)
       const isBold =
+        ttfFlags.isBold ||
         (flags & 262144) !== 0 ||
         fontWeight >= 600 ||
         lower.includes('bold') ||
